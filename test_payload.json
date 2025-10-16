@@ -1,0 +1,190 @@
+{
+  "itinerary": {
+    "id": 123,
+    "date": "2025-11-15",
+    "origin": {
+      "lat": 20.6736,
+      "lng": -103.3440
+    },
+    "time_window": {
+      "start": "09:00",
+      "end": "18:00",
+      "total_minutes": 540
+    },
+    "budget": {
+      "total": 1500.0,
+      "avg_per_activity": 300.0,
+      "max_per_activity": 750.0
+    },
+    "constraints": {
+      "activities": {
+        "min": 3,
+        "max": 7,
+        "target": 5
+      },
+      "travel": {
+        "max_travel_time_between": 30,
+        "total_travel_time_budget": 135
+      }
+    },
+    "preferences": {
+      "experience_type_ids": [
+        "4bf58dd8d48988d17b941735",
+        "4bf58dd8d48988d181941735"
+      ],
+      "prioritize_quality": true,
+      "balance_categories": true
+    }
+  },
+  "candidate_places": [
+    {
+      "fsq_id": "4c1f85fd63750f47523cbb67",
+      "name": "Zool\u00f3gico Guadalajara",
+      "location": {
+        "lat": 20.73277,
+        "lng": -103.393265
+      },
+      "category": {
+        "id": "4bf58dd8d48988d17b941735",
+        "name": "Zoo"
+      },
+      "rating": 8.8,
+      "price_level": 2,
+      "distance_from_origin": 8542,
+      "score": 87.5,
+      "estimated_cost": 300.0,
+      "estimated_duration": 120,
+      "photos": [
+        "https://fastly.4sqi.net/img/general/example1.jpg",
+        "https://fastly.4sqi.net/img/general/example2.jpg"
+      ],
+      "hours": {
+        "display": "09:00 - 18:00",
+        "is_open": true,
+        "opening_time": "09:00",
+        "closing_time": "18:00"
+      },
+      "description": "Zool\u00f3gico con gran variedad de especies"
+    },
+    {
+      "fsq_id": "5d5c1c7c21b3d80007748e8a",
+      "name": "Catedral de Guadalajara",
+      "location": {
+        "lat": 20.6782,
+        "lng": -103.3458
+      },
+      "category": {
+        "id": "4bf58dd8d48988d13d941735",
+        "name": "Landmark"
+      },
+      "rating": 9.2,
+      "price_level": 1,
+      "distance_from_origin": 1200,
+      "score": 92.0,
+      "estimated_cost": 0.0,
+      "estimated_duration": 45,
+      "photos": [
+        "https://fastly.4sqi.net/img/general/catedral1.jpg",
+        "https://fastly.4sqi.net/img/general/catedral2.jpg"
+      ],
+      "hours": {
+        "display": "07:00 - 20:00",
+        "is_open": true,
+        "opening_time": "07:00",
+        "closing_time": "20:00"
+      },
+      "description": "Catedral metropolitana de Guadalajara"
+    },
+    {
+      "fsq_id": "4bc7086cf964a520d0c429e3",
+      "name": "Restaurante La Tequila",
+      "location": {
+        "lat": 20.6836,
+        "lng": -103.384
+      },
+      "category": {
+        "id": "4bf58dd8d48988d1c4941735",
+        "name": "Restaurant"
+      },
+      "rating": 8.9,
+      "price_level": 3,
+      "distance_from_origin": 3500,
+      "score": 85.0,
+      "estimated_cost": 550.0,
+      "estimated_duration": 90,
+      "photos": [
+        "https://fastly.4sqi.net/img/general/restaurant1.jpg"
+      ],
+      "hours": {
+        "display": "13:00 - 23:00",
+        "is_open": true,
+        "opening_time": "13:00",
+        "closing_time": "23:00"
+      },
+      "description": "Restaurante de comida tradicional mexicana"
+    },
+    {
+      "fsq_id": "5c9bed1d1b38810025372a8e",
+      "name": "Museo Caba\u00f1as",
+      "location": {
+        "lat": 20.6767,
+        "lng": -103.3358
+      },
+      "category": {
+        "id": "4bf58dd8d48988d181941735",
+        "name": "Museum"
+      },
+      "rating": 9.5,
+      "price_level": 2,
+      "distance_from_origin": 750,
+      "score": 93.5,
+      "estimated_cost": 180.0,
+      "estimated_duration": 105,
+      "photos": [
+        "https://fastly.4sqi.net/img/general/museum1.jpg",
+        "https://fastly.4sqi.net/img/general/museum2.jpg"
+      ],
+      "hours": {
+        "display": "10:00 - 18:00",
+        "is_open": true,
+        "opening_time": "10:00",
+        "closing_time": "18:00"
+      },
+      "description": "Patrimonio de la Humanidad con murales de Orozco"
+    },
+    {
+      "fsq_id": "57a4c663498e2b6ed35fb380",
+      "name": "Mercado San Juan de Dios",
+      "location": {
+        "lat": 20.6742,
+        "lng": -103.3456
+      },
+      "category": {
+        "id": "4bf58dd8d48988d1fa941735",
+        "name": "Market"
+      },
+      "rating": 8.6,
+      "price_level": 1,
+      "distance_from_origin": 950,
+      "score": 82.0,
+      "estimated_cost": 150.0,
+      "estimated_duration": 75,
+      "photos": [
+        "https://fastly.4sqi.net/img/general/market1.jpg"
+      ],
+      "hours": {
+        "display": "08:00 - 20:00",
+        "is_open": true,
+        "opening_time": "08:00",
+        "closing_time": "20:00"
+      },
+      "description": "Mercado tradicional con artesan\u00edas y comida"
+    }
+  ],
+  "metadata": {
+    "request_id": "550e8400-e29b-41d4-a716-446655440000",
+    "destination": "Guadalajara",
+    "travelers_count": 2,
+    "timestamp": "2025-10-15T14:30:00Z"
+  }
+}
