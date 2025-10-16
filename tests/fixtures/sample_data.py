@@ -1,6 +1,7 @@
 """
 Datos de ejemplo para tests y desarrollo del optimizador de rutas.
 """
+import copy
 
 # Sample Location
 SAMPLE_ORIGIN = {
@@ -17,7 +18,7 @@ SAMPLE_TIME_WINDOW = {
 
 # Sample Budget
 SAMPLE_BUDGET = {
-    "total": 1500.0,
+    "total": 2500.0,  # Asegurado que es > 0
     "avg_per_activity": 300.0,
     "max_per_activity": 750.0
 }
@@ -174,10 +175,7 @@ SAMPLE_PLACE_5 = {
 # Lista de lugares de ejemplo para facilitar su uso
 SAMPLE_PLACES = [SAMPLE_PLACE_1, SAMPLE_PLACE_2, SAMPLE_PLACE_3, SAMPLE_PLACE_4, SAMPLE_PLACE_5]
 
-# Sample Complete Payload
-def get_sample_payload():
-    """Retorna payload completo de ejemplo"""
-    return {
+SAMPLE_PAYLOAD = {
         "itinerary": {
             "id": 123,
             "date": "2025-11-15",
@@ -255,6 +253,12 @@ SAMPLE_ACTIVITY = {
         "Horario: 09:00 - 18:00"
     ]
 }
+
+
+# Sample Complete Payload
+def get_sample_payload():
+    """Retorna payload completo de ejemplo"""
+    return copy.deepcopy(SAMPLE_PAYLOAD)
 
 # Sample Success Response
 def get_sample_success_response():
@@ -347,8 +351,7 @@ def get_sample_success_response():
             "notes": ["Cierra a las 18:00"]
         }
     ]
-
-    return {
+    sample_success_response = {
         "success": True,
         "request_id": "550e8400-e29b-41d4-a716-446655440000",
         "itinerary_id": 123,
@@ -397,11 +400,12 @@ def get_sample_success_response():
             "optimization_model": "TSP-with-time-windows"
         }
     }
+    return copy.deepcopy(sample_success_response)
 
 # Sample Error Response
 def get_sample_error_response():
     """Retorna respuesta de error completa"""
-    return {
+    sample_error_response = {
         "success": False,
         "request_id": "550e8400-e29b-41d4-a716-446655440000",
         "itinerary_id": 123,
@@ -450,3 +454,4 @@ def get_sample_error_response():
             "optimization_model": "TSP-with-time-windows"
         }
     }
+    return copy.deepcopy(sample_error_response)

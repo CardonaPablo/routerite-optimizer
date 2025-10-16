@@ -1,3 +1,5 @@
+"""Utilidades de logging."""
+
 import logging
 import sys
 import datetime
@@ -195,4 +197,65 @@ def log_optimization(logger: logging.Logger,
     logger.info(
         f"Optimization completed with status: {status}",
         extra=extra
+    )
+
+
+def log_mapbox_request(locations_count: int, profile: str, request_id: str):
+    """
+    Log de request a Mapbox.
+
+    Args:
+        locations_count: Número de ubicaciones
+        profile: Perfil de transporte
+        request_id: ID único de request
+    """
+    logger = logging.getLogger('mapbox')
+    logger.info(
+        "Mapbox request",
+        extra={
+            'event': 'mapbox_request',
+            'locations_count': locations_count,
+            'profile': profile,
+            'request_id': request_id
+        }
+    )
+
+
+def log_mapbox_response(duration_seconds: float, status_code: int, request_id: str):
+    """
+    Log de response de Mapbox.
+
+    Args:
+        duration_seconds: Duración del request en segundos
+        status_code: Código de estado HTTP
+        request_id: ID único de request
+    """
+    logger = logging.getLogger('mapbox')
+    logger.info(
+        "Mapbox response",
+        extra={
+            'event': 'mapbox_response',
+            'duration_seconds': round(duration_seconds, 3),
+            'status_code': status_code,
+            'request_id': request_id
+        }
+    )
+
+
+def log_mapbox_error(error: str, request_id: str):
+    """
+    Log de error de Mapbox.
+
+    Args:
+        error: Mensaje de error
+        request_id: ID único de request
+    """
+    logger = logging.getLogger('mapbox')
+    logger.error(
+        "Mapbox error",
+        extra={
+            'event': 'mapbox_error',
+            'error': error,
+            'request_id': request_id
+        }
     )

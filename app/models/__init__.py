@@ -44,8 +44,7 @@ from .response import (
     SuggestionData,
     AlternativeOptions,
     ErrorData,
-    SolverStats,
-    HealthResponse
+    SolverStats
 )
 
 # Importar constantes
@@ -68,7 +67,10 @@ def parse_payload(json_data: Dict[str, Any]) -> OptimizationPayload:
         ValueError: Si el payload no cumple con la estructura esperada
     """
     try:
-        payload = OptimizationPayload(**json_data)
+        # En pydantic v2 usar model_validate
+        print("Validating payload with pydantic v2...")
+        print(json_data)
+        payload = OptimizationPayload.model_validate(json_data)
         logger.info(
             f"Payload validado correctamente: {len(payload.candidate_places)} candidatos "
             f"para itinerario {payload.itinerary.id}"
@@ -78,8 +80,9 @@ def parse_payload(json_data: Dict[str, Any]) -> OptimizationPayload:
         # Capturar y mejorar el mensaje de error
         error_messages = []
         for error in e.errors():
-            path = '.'.join(str(p) for p in error['loc'])
-            message = error['msg']
+            loc = error.get('loc', [])
+            path = '.'.join(str(p) for p in loc)
+            message = error.get('msg', str(error))
             error_messages.append(f"{path}: {message}")
 
         error_summary = f"Error en validación del payload: {'; '.join(error_messages)}"
@@ -97,17 +100,8 @@ def serialize_response(response: Union[OptimizationResponse, OptimizationErrorRe
     Returns:
         Dict[str, Any]: Diccionario listo para serializar a JSON
     """
-    # Usar el método to_json si está disponible
-    if hasattr(response, 'to_json') and callable(getattr(response, 'to_json')):
-        result = response.to_json()
-    else:
-        # Fallback a model_dump si to_json no está disponible
-        result = response.model_dump()
-
-    # Formatear valores numéricos para mejorar la legibilidad
-    _format_numeric_values(result)
-
-    return result
+    # En pydantic v2 usar model_dump para serializar
+    return response.model_dump(mode='json', exclude_none=False)
 
 
 def _format_numeric_values(data: Any, decimal_places: int = 2) -> None:
@@ -256,7 +250,6 @@ __all__ = [
     'AlternativeOptions',
     'ErrorData',
     'SolverStats',
-    'HealthResponse',
 
     # Helpers
     'parse_payload',

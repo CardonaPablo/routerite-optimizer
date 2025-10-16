@@ -67,6 +67,12 @@ class Config:
         if not self.API_KEY:
             errors.append("API_KEY no está configurado")
 
+        if not self.MAPBOX_ACCESS_TOKEN.startswith('pk.'):
+            errors.append("MAPBOX_ACCESS_TOKEN debe comenzar con 'pk.'")
+
+        if self.MAPBOX_TIMEOUT <= 0:
+            errors.append("MAPBOX_TIMEOUT debe ser positivo")
+
         # Validar rangos numéricos
         if self.SOLVER_TIMEOUT_SECONDS <= 0:
             errors.append(f"SOLVER_TIMEOUT_SECONDS debe ser positivo, valor actual: {self.SOLVER_TIMEOUT_SECONDS}")

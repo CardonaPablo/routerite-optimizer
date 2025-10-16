@@ -59,12 +59,23 @@ def create_app(config_name=None):
     # app.register_blueprint(health_bp, url_prefix='/health')
     # app.register_blueprint(optimization_bp, url_prefix='/optimize-itinerary')
 
-    # Registrar middleware
-    # Nota: Estos middleware serán implementados en fases posteriores
-    # from app.middleware.auth import auth_middleware
-    # from app.middleware.error_handler import register_error_handlers
-    # app.before_request(auth_middleware)
-    # register_error_handlers(app)
+    # Registrar middleware en orden correcto
+    from app.middleware.request_tracking import init_request_tracking
+    from app.middleware.request_logger import init_request_logger
+    from app.middleware.auth import init_auth_middleware
+    from app.middleware.error_handler import init_error_handlers
+    from app.middleware.response_formatter import format_json_response
+
+    init_request_tracking(app)
+    init_request_logger(app)
+    init_auth_middleware(app)
+    init_error_handlers(app)
+
+    @app.after_request
+    def ensure_json_headers(response):
+        return format_json_response(response)
+
+    logger.info("All middleware registered successfully")
 
     # Health check básico
     @app.route('/health', methods=['GET'])
