@@ -65,12 +65,6 @@ class MapboxService:
         # Guardar profile actual para uso en aproximaciones
         self.current_profile = profile
 
-        # Verificar cache
-        cached = matrix_cache.get(locations, profile)
-        if cached:
-            self.logger.debug("Using cached matrix")
-            return cached
-
         # Validar entrada
         if not locations:
             raise ValueError("Locations list cannot be empty")
@@ -91,7 +85,6 @@ class MapboxService:
         # Caso simple: sin necesidad de batching
         if len(locations) <= 25:
             result = self.client.get_distance_matrix(locations, profile)
-            matrix_cache.set(locations, profile, result)
             return {
                 **result,
                 'metadata': {
@@ -108,7 +101,6 @@ class MapboxService:
 
         # Caso complejo: necesitamos batching
         result = self._get_batched_distance_matrix(locations, profile)
-        matrix_cache.set(locations, profile, result)
         return result
 
     def _get_batched_distance_matrix(

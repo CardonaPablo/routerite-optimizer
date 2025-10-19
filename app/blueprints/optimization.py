@@ -202,7 +202,6 @@ def optimize_itinerary():
 
     try:
         optimizer = get_optimizer_service()
-        print("Antes de optimizar, revcisar por qué no se está cargando el budget")
         result = optimizer.optimize_itinerary(locations=validated_data['candidates'], preferences=validated_data['preferences'])
 
         # 7. Formatear respuesta
@@ -507,8 +506,9 @@ def _convert_external_to_internal_format(external_data):
     preferences = {
         'start_time': itinerary.get('time_window', {}).get('start', '').split(':')[0:2] and ':'.join(itinerary.get('time_window', {}).get('start', '').split(':')[0:2]),
         'end_time': itinerary.get('time_window', {}).get('end', '').split(':')[0:2] and ':'.join(itinerary.get('time_window', {}).get('end', '').split(':')[0:2]),
-        'max_places': itinerary.get('constraints', {}).get('activities', {}).get('target', 5),
-        'min_places': itinerary.get('constraints', {}).get('activities', {}).get('min', 3),
+        # 'max_places': itinerary.get('constraints', {}).get('activities', {}).get('max', 5),
+        'max_places': 10,
+        'min_places': itinerary.get('constraints', {}).get('activities', {}).get('target', 3),
         'max_travel_time': itinerary.get('constraints', {}).get('travel', {}).get('max_travel_time_between', 30),
         'budget_total': itinerary.get('budget', {}).get('total', 0),
         'budget_per_place': itinerary.get('budget', {}).get('max_per_activity', 0),

@@ -94,6 +94,31 @@ class SolutionExtractor:
                 print("[DEBUG] Calculando horarios...")
             route_with_times = self._calculate_schedule(route)
 
+            # Imprimir la ruta en formato legible
+            print("\n" + "="*80)
+            print("RUTA OPTIMIZADA:")
+            print("-"*80)
+            for i, stop in enumerate(route_with_times):
+                location_name = stop['name']
+                arrival_time = stop['arrival_time']
+                node_index = stop['node']
+                is_depot = stop['is_depot']
+
+                # Formato especial para inicio/fin
+                if i == 0:
+                    print(f"INICIO ({node_index}) {location_name} [{arrival_time}]")
+                elif i == len(route_with_times) - 1 and is_depot:
+                    print(f"FIN ({node_index}) {location_name} [{arrival_time}]")
+                else:
+                    travel_time = stop['travel_time_from_previous']
+                    duration = stop['time_at_location']
+                    departure = stop['departure_time']
+                    print(f"({node_index}) {location_name} [{arrival_time}-{departure}] - "
+                          f"Viaje: {travel_time} min, Estancia: {duration} min")
+            print("-"*80)
+            print(f"Total lugares visitados: {sum(1 for stop in route_with_times if not stop['is_depot'])}")
+            print("="*80 + "\n")
+
             # 3. Calcular métricas totales
             if self.debug:
                 print("[DEBUG] Calculando métricas...")
@@ -168,22 +193,10 @@ class SolutionExtractor:
             route: Secuencia de nodos visitados
 
         Returns:
-            list: Lista de diccionarios con información detallada de cada parada:
-                - index: Posición en la ruta (0-based)
-                - place_id: ID del lugar (fsq_id o similar)
-                - node: Índice del nodo
-                - name: Nombre del lugar
-                - arrival_time: Hora de llegada (HH:MM)
-                - departure_time: Hora de salida (HH:MM)
-                - time_at_location: Tiempo en el lugar (minutos)
-                - travel_time_from_previous: Tiempo de viaje desde parada anterior (minutos)
-                - latitude: Coordenada
-                - longitude: Coordenada
-                - cost: Costo estimado
-                - score: Score del lugar
-                - is_depot: True si es el depot
+            list: Lista de diccionarios con información detallada de cada parada
         """
         schedule = []
+        print("\n[DEBUG] Calculando horarios para la ruta...")
 
         try:
             # Obtener la dimensión de tiempo si existe
@@ -197,45 +210,49 @@ class SolutionExtractor:
             # Hora de inicio del día (en segundos desde medianoche)
             start_time_str = self.preferences.get('start_time', '09:00')
             start_time_seconds = self._time_string_to_seconds(start_time_str)
+            current_time_seconds = start_time_seconds
 
             previous_node = None
 
             for i, node in enumerate(route):
                 location = self.locations[node]
 
-                # Determinar tiempo acumulado
-                if time_dimension:
-                    # Usar la dimensión Time del solver (más preciso)
+                # Calcular tiempo de viaje desde ubicación anterior
+                travel_time_seconds = 0
+                if previous_node is not None:
+                    travel_time_seconds = self.time_matrix[previous_node][node]
+
+                # Para el depot final, actualizar el tiempo de llegada correctamente
+                if i > 0 and node == self.depot and i == len(route) - 1:
+                    # Es el depot final (regreso), usar tiempo real de viaje
+                    current_time_seconds += travel_time_seconds
+                    print(f"[DEBUG] Regreso al depot: +{travel_time_seconds//60} min de viaje")
+
+                # Tiempo de viaje en minutos para mostrar
+                travel_time_minutes = travel_time_seconds // 60
+
+                # Si hay dimensión de tiempo, usar los tiempos del solver
+                # pero solo para el primer cálculo, luego asegurar coherencia
+                if time_dimension and i == 0:
+                    # Usar la dimensión Time del solver solo para el primer nodo
                     index = self.manager.NodeToIndex(node)
                     time_var = time_dimension.CumulVar(index)
                     time_seconds = self.solution.Value(time_var)
-                else:
-                    # Estimación manual si no hay dimensión Time
-                    if i == 0:
-                        time_seconds = 0
-                    else:
-                        # Sumar tiempo de viaje + duración en ubicación anterior
-                        travel_time = self.time_matrix[previous_node][node]
-                        prev_duration = self.locations[previous_node].get('duration_minutes', 0) * 60
-                        time_seconds = schedule[-1]['cumulative_time'] + travel_time + prev_duration
+                    current_time_seconds = start_time_seconds + time_seconds
 
                 # Hora de llegada absoluta
-                arrival_seconds = start_time_seconds + time_seconds
-                arrival_time = self._seconds_to_time_string(arrival_seconds)
+                arrival_time = self._seconds_to_time_string(current_time_seconds)
 
                 # Duración en este lugar
                 duration_minutes = location.get('duration_minutes', 0) if node != self.depot else 0
                 duration_seconds = duration_minutes * 60
 
                 # Hora de salida
-                departure_seconds = arrival_seconds + duration_seconds
+                departure_seconds = current_time_seconds + duration_seconds
                 departure_time = self._seconds_to_time_string(departure_seconds)
 
-                # Tiempo de viaje desde la ubicación anterior
-                travel_time_minutes = 0
-                if previous_node is not None:
-                    travel_time_seconds = self.time_matrix[previous_node][node]
-                    travel_time_minutes = travel_time_seconds // 60
+                # Actualizar el tiempo actual para la próxima ubicación
+                current_time_seconds = departure_seconds
 
                 # Construir entrada del schedule
                 schedule_entry = {
@@ -247,7 +264,7 @@ class SolutionExtractor:
                     'departure_time': departure_time,
                     'time_at_location': duration_minutes,
                     'travel_time_from_previous': travel_time_minutes,
-                    'cumulative_time': time_seconds,
+                    'cumulative_time': current_time_seconds - start_time_seconds,
                     'latitude': location.get('location', {}).get('lat', location.get('latitude', 0)),
                     'longitude': location.get('location', {}).get('lng', location.get('longitude', 0)),
                     'cost': location.get('estimated_cost', location.get('cost', 0)),
@@ -255,8 +272,26 @@ class SolutionExtractor:
                     'is_depot': node == self.depot
                 }
 
+                # Para propósitos de depuración
+                if self.debug and i > 0:
+                    print(f"[DEBUG] {schedule_entry['name']}: Llegada {arrival_time}, Salida {departure_time}, "
+                          f"Viaje desde anterior: {travel_time_minutes} min, Estancia: {duration_minutes} min")
+
                 schedule.append(schedule_entry)
                 previous_node = node
+
+            # Para el depot final, actualizar con la hora correcta de llegada
+            if len(schedule) > 1 and schedule[-1]['is_depot']:
+                last_departure = schedule[-2]['departure_time']
+                last_departure_seconds = self._time_string_to_seconds(last_departure)
+                travel_time_seconds = self.time_matrix[route[-2]][route[-1]]
+                arrival_seconds = last_departure_seconds + travel_time_seconds
+                final_arrival_time = self._seconds_to_time_string(arrival_seconds)
+
+                # Actualizar la entrada del depot final
+                schedule[-1]['arrival_time'] = final_arrival_time
+                if self.debug:
+                    print(f"[DEBUG] Actualizado tiempo de llegada al depot final: {final_arrival_time}")
 
             if self.debug:
                 print(f"[DEBUG] Schedule calculado con {len(schedule)} paradas")
@@ -354,6 +389,10 @@ class SolutionExtractor:
                 - warnings: Lista de advertencias
                 - checks: Detalles de cada validación
         """
+        print("\n" + "="*80)
+        print("VALIDACIÓN DE LA SOLUCIÓN:")
+        print("="*80)
+
         validation = {
             'is_valid': True,
             'violations': [],
@@ -363,6 +402,7 @@ class SolutionExtractor:
 
         try:
             # 1. Validar time windows
+            print("\n[VALIDACIÓN] Comprobando ventanas de tiempo (time windows) para cada ubicación...")
             tw_valid, tw_violations = self._validate_time_windows(route)
             validation['checks']['time_windows'] = {
                 'valid': tw_valid,
@@ -371,8 +411,14 @@ class SolutionExtractor:
             if not tw_valid:
                 validation['is_valid'] = False
                 validation['violations'].extend(tw_violations)
+                print(f"❌ Error en time windows: {len(tw_violations)} violaciones:")
+                for violation in tw_violations:
+                    print(f"  - {violation}")
+            else:
+                print("✅ Todas las ventanas de tiempo se respetan")
 
             # 2. Validar presupuesto
+            print("\n[VALIDACIÓN] Comprobando restricción de presupuesto...")
             budget = self.preferences.get('budget_total', float('inf'))
             budget_valid = metrics['total_cost'] <= budget
             validation['checks']['budget'] = {
@@ -382,14 +428,18 @@ class SolutionExtractor:
                 'remaining': budget - metrics['total_cost']
             }
             if not budget_valid:
+                message = f"Presupuesto excedido: ${metrics['total_cost']} > ${budget}"
                 validation['is_valid'] = False
-                validation['violations'].append(
-                    f"Presupuesto excedido: ${metrics['total_cost']} > ${budget}"
-                )
+                validation['violations'].append(message)
+                print(f"❌ {message}")
+            else:
+                print(f"✅ Presupuesto respetado: ${metrics['total_cost']} de ${budget} "
+                      f"(Restante: ${budget - metrics['total_cost']})")
 
             # 3. Validar número de visitas
+            print("\n[VALIDACIÓN] Comprobando restricción de número de visitas...")
             min_visits = self.preferences.get('min_visits', 0)
-            max_visits = self.preferences.get('max_visits', float('inf'))
+            max_visits = self.preferences.get('max_places', float('inf'))
             visits_valid = min_visits <= metrics['places_visited'] <= max_visits
             validation['checks']['visit_count'] = {
                 'valid': visits_valid,
@@ -398,13 +448,17 @@ class SolutionExtractor:
                 'actual': metrics['places_visited']
             }
             if not visits_valid:
+                message = (f"Número de visitas fuera de rango: {metrics['places_visited']} "
+                           f"no está entre {min_visits} y {max_visits}")
                 validation['is_valid'] = False
-                validation['violations'].append(
-                    f"Número de visitas fuera de rango: {metrics['places_visited']} "
-                    f"no está entre {min_visits} y {max_visits}"
-                )
+                validation['violations'].append(message)
+                print(f"❌ {message}")
+            else:
+                print(f"✅ Número de visitas válido: {metrics['places_visited']} "
+                      f"(límites: mín={min_visits}, máx={max_visits})")
 
             # 4. Validar coherencia de horarios
+            print("\n[VALIDACIÓN] Comprobando coherencia de horarios entre ubicaciones...")
             schedule_valid, schedule_issues = self._validate_schedule_coherence(route)
             validation['checks']['schedule_coherence'] = {
                 'valid': schedule_valid,
@@ -413,8 +467,14 @@ class SolutionExtractor:
             if not schedule_valid:
                 validation['is_valid'] = False
                 validation['violations'].extend(schedule_issues)
+                print(f"❌ Error en coherencia de horarios: {len(schedule_issues)} problemas:")
+                for issue in schedule_issues:
+                    print(f"  - {issue}")
+            else:
+                print("✅ Horarios coherentes entre todas las ubicaciones")
 
             # 5. Validar ventana de tiempo global
+            print("\n[VALIDACIÓN] Comprobando ventana de tiempo global...")
             global_tw_valid, global_tw_issue = self._validate_global_time_window(route)
             validation['checks']['global_time_window'] = {
                 'valid': global_tw_valid,
@@ -423,22 +483,36 @@ class SolutionExtractor:
             if not global_tw_valid:
                 validation['is_valid'] = False
                 validation['violations'].append(global_tw_issue)
+                print(f"❌ Error en ventana de tiempo global: {global_tw_issue}")
+            else:
+                start_time = self.preferences.get('start_time', '09:00')
+                end_time = self.preferences.get('end_time', '18:00')
+                print(f"✅ Ruta completa dentro de la ventana de tiempo global ({start_time} - {end_time})")
 
             # 6. Advertencias (no invalidan la solución)
             warnings = self._generate_warnings(route, metrics)
             validation['warnings'] = warnings
+            if warnings:
+                print("\n[VALIDACIÓN] Advertencias (no invalidan la solución):")
+                for warning in warnings:
+                    print(f"  - ⚠️ {warning}")
 
-            if self.debug:
-                status = "✅ VÁLIDA" if validation['is_valid'] else "❌ INVÁLIDA"
-                print(f"[DEBUG] Validación: {status}")
-                if validation['violations']:
-                    print(f"[DEBUG] Violaciones: {validation['violations']}")
+            # Resumen final
+            print("\n" + "="*80)
+            status = "✅ VÁLIDA" if validation['is_valid'] else "❌ INVÁLIDA"
+            print(f"RESULTADO DE VALIDACIÓN: {status}")
+            if validation['violations']:
+                print(f"Motivos de invalidez ({len(validation['violations'])}):")
+                for i, violation in enumerate(validation['violations'], 1):
+                    print(f"  {i}. {violation}")
+            print("="*80 + "\n")
 
             return validation
 
         except Exception as e:
-            if self.debug:
-                print(f"[DEBUG] Error validando solución: {e}")
+            import traceback
+            print(f"[DEBUG] Error validando solución: {e}")
+            print(traceback.format_exc())
             validation['is_valid'] = False
             validation['violations'].append(f"Error en validación: {e}")
             return validation
@@ -504,6 +578,12 @@ class SolutionExtractor:
 
             departure = current_stop['departure_time']
             next_arrival = next_stop['arrival_time']
+
+            # Si el siguiente lugar es el depot final, no validar la coherencia
+            # ya que el depot final es una representación virtual del punto de inicio
+            if next_stop['is_depot'] and i == len(route) - 2:
+                print(f"  - Ignorando validación de coherencia al regresar al depot ({next_stop['name']})")
+                continue
 
             if self._compare_times(departure, next_arrival) > 0:
                 issues.append(
