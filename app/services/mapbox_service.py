@@ -2,6 +2,7 @@ import logging
 from typing import Dict, List
 import itertools
 import numpy as np
+from flask import current_app
 
 from .mapbox_client import MapboxClient
 from app.utils.mapbox_constants import DISTANCE_CORRECTION_FACTOR
@@ -10,20 +11,39 @@ from app.utils.mapbox_constants import DISTANCE_CORRECTION_FACTOR
 class MapboxService:
     """Servicio para manejar operaciones de matriz de distancias con batching."""
 
-    def __init__(self, config):
+    def __init__(self, access_token=None):
         """
         Inicializar el servicio de Mapbox.
 
         Args:
-            config: Configuración con las credenciales y parámetros de Mapbox
+            access_token: Token de acceso a la API de Mapbox. Si es None, se usa el de configuración.
         """
+        # Usar el token proporcionado o el de configuración
+        token = access_token
+
+        # Valores por defecto
+        api_url = "https://api.mapbox.com"
+        timeout = 10
+        max_retries = 2
+
+        # Obtener configuración de current_app si está disponible
+        if current_app:
+            if not token:
+                token = current_app.config.get('MAPBOX_ACCESS_TOKEN')
+            api_url = current_app.config.get('MAPBOX_API_URL', api_url)
+            timeout = current_app.config.get('MAPBOX_TIMEOUT', timeout)
+            max_retries = current_app.config.get('MAPBOX_MAX_RETRIES', max_retries)
+
+        if not token:
+            raise ValueError("No se proporcionó un token de acceso para Mapbox")
+
         self.client = MapboxClient(
-            access_token=config.MAPBOX_ACCESS_TOKEN,
-            base_url=config.MAPBOX_API_URL,
-            timeout=config.MAPBOX_TIMEOUT
+            access_token=token,
+            base_url=api_url,
+            timeout=timeout
         )
         self.logger = logging.getLogger(__name__)
-        self.max_retries = config.MAPBOX_MAX_RETRIES
+        self.max_retries = max_retries
         self.current_profile = 'driving'  # Default profile
 
     def get_full_distance_matrix(

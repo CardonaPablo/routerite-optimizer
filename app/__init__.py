@@ -1,101 +1,163 @@
 import os
 import logging
+import time
 from datetime import datetime
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 
-from app.config import get_config
-from app.utils.logger import setup_logger
+from app.config import config_by_name
+from app.extensions import init_extensions
+from app.middleware.error_handlers import register_error_handlers
+from app.blueprints import health_bp, optimization_bp, status_bp, compatibility_bp
 
 
 def create_app(config_name=None):
     """
-    Función Application Factory para crear y configurar la aplicación Flask.
+    Application Factory para Flask
 
     Args:
-        config_name: Nombre del entorno de configuración ('development', 'production', 'testing')
-                   Si es None, se lee de la variable de entorno FLASK_ENV
+        config_name: 'development', 'testing', 'production'
+                    Si es None, se lee de FLASK_ENV
 
     Returns:
-        Flask: La aplicación Flask configurada
+        Flask app configurada
     """
-    # Crear instancia de Flask
+
     app = Flask(__name__)
 
-    # Determinar el entorno si no se especifica
+    # 1. Determinar configuración
     if config_name is None:
         config_name = os.getenv('FLASK_ENV', 'development')
 
-    # Cargar configuración
-    config = get_config(config_name)
+    # 2. Cargar configuración
+    app.config.from_object(config_by_name.get(config_name, config_by_name['development']))
 
-    # Aplicar configuración a Flask
-    app.config['SECRET_KEY'] = config.SECRET_KEY
-    app.config['DEBUG'] = config.DEBUG
-    app.config['TESTING'] = config.TESTING
-    app.config['ENV'] = config.ENV
+    # 3. Configurar logging
+    configure_logging(app)
 
-    # Guardar la configuración completa para acceso en otros módulos
-    app.config['APP_CONFIG'] = config
+    # 4. Inicializar extensiones
+    init_extensions(app)
 
-    # Configurar CORS
-    cors_origins = ['*'] if config.DEBUG else [os.getenv('FRONTEND_URL', '')]
-    CORS(app,
-         origins=cors_origins,
-         methods=['GET', 'POST', 'OPTIONS'],
-         allow_headers=['Content-Type', 'X-API-Key', 'X-Request-ID'])
+    # 5. Configurar CORS
+    CORS(app, resources={
+        r"/api/*": {
+            "origins": app.config['ALLOWED_ORIGINS'],
+            "methods": ["GET", "POST", "OPTIONS"],
+            "allow_headers": ["Content-Type", "Authorization", "X-API-Key", "X-Request-ID"]
+        }
+    })
 
-    # Configurar logging
-    logger = setup_logger(
-        name='flask-optimizer',
-        level=config.LOG_LEVEL,
-        json_format=(config.LOG_FORMAT.lower() == 'json')
-    )
+    # 6. Registrar blueprints
+    register_blueprints(app)
 
-    # Registrar blueprints
-    # Nota: Estos blueprints serán implementados en fases posteriores
-    # from app.routes.health import health_bp
-    # from app.routes.optimization import optimization_bp
-    # app.register_blueprint(health_bp, url_prefix='/health')
-    # app.register_blueprint(optimization_bp, url_prefix='/optimize-itinerary')
+    # 7. Registrar error handlers
+    register_error_handlers(app)
 
-    # Registrar middleware en orden correcto
-    from app.middleware.request_tracking import init_request_tracking
-    from app.middleware.request_logger import init_request_logger
-    from app.middleware.auth import init_auth_middleware
-    from app.middleware.error_handler import init_error_handlers
-    from app.middleware.response_formatter import format_json_response
+    # 8. Registrar middleware
+    register_middleware(app)
 
-    init_request_tracking(app)
-    init_request_logger(app)
-    init_auth_middleware(app)
-    init_error_handlers(app)
-
-    @app.after_request
-    def ensure_json_headers(response):
-        return format_json_response(response)
-
-    logger.info("All middleware registered successfully")
-
-    # Health check básico
-    @app.route('/health', methods=['GET'])
-    def health_check():
+    # 9. Root endpoint
+    @app.route('/')
+    def index():
         return jsonify({
-            'status': 'healthy',
-            'service': 'flask-optimizer',
-            'version': '1.0.0',
-            'timestamp': datetime.utcnow().isoformat()
+            'service': 'RouteRite Optimization Service',
+            'version': app.config.get('VERSION', '1.0.0'),
+            'status': 'running',
+            'endpoints': {
+                'health': '/api/v1/health',
+                'optimization': '/api/v1/optimization',
+                'status': '/api/v1/status'
+            }
         })
 
-    # Log de configuración de inicio
-    logger.info(
-        "Flask optimizer application created",
-        extra={
-            'environment': config.ENV,
-            'debug': config.DEBUG,
-            'solver_timeout': config.SOLVER_TIMEOUT_SECONDS,
-            'max_candidates': config.MAX_CANDIDATES,
-        }
-    )
+    # Legacy health endpoint (compatibilidad)
+    @app.route('/health')
+    def legacy_health():
+        return jsonify({
+            'status': 'healthy',
+            'message': 'Use /api/v1/health for detailed health check'
+        })
+
+    # 10. Logging de startup
+    # Solo mostrar logs en el proceso worker cuando hay reloader activo
+    # o siempre si no hay reloader
+    if not app.debug or os.environ.get('WERKZEUG_RUN_MAIN') == 'true':
+        app.logger.info('🚀 RouteRite Optimization Service started')
+        app.logger.info(f'Environment: {config_name}')
+        app.logger.info(f'Debug mode: {app.debug}')
 
     return app
+
+
+def configure_logging(app):
+    """Configura logging de la aplicación"""
+
+    log_level = getattr(logging, app.config.get('LOG_LEVEL', 'INFO').upper())
+
+    # Formato de logs
+    formatter = logging.Formatter(
+        '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S'
+    )
+
+    # Handler para consola
+    console_handler = logging.StreamHandler()
+    console_handler.setLevel(log_level)
+    console_handler.setFormatter(formatter)
+
+    # Configurar logger de Flask
+    app.logger.setLevel(log_level)
+    app.logger.handlers.clear()
+    app.logger.addHandler(console_handler)
+
+    # Configurar logger de werkzeug (menos verbose)
+    logging.getLogger('werkzeug').setLevel(logging.WARNING)
+
+
+def register_blueprints(app):
+    """Registra todos los blueprints"""
+
+    # Health check blueprint
+    app.register_blueprint(health_bp, url_prefix='/api/v1/health')
+
+    # Optimization blueprint (endpoint principal)
+    app.register_blueprint(optimization_bp, url_prefix='/api/v1/optimization')
+
+    # Status blueprint (para consultar estado de jobs)
+    app.register_blueprint(status_bp, url_prefix='/api/v1/status')
+
+    # Compatibility blueprint (formato legacy/externo)
+    app.register_blueprint(compatibility_bp, url_prefix='/api/v1/compat')
+
+    app.logger.info('✅ Blueprints registered successfully')
+
+
+def register_middleware(app):
+    """Registra middleware personalizado"""
+
+    @app.before_request
+    def before_request():
+        """Ejecuta antes de cada request"""
+        # Guardar tiempo de inicio
+        request.start_time = time.time()
+
+        # Log request
+        app.logger.debug(f'Request: {request.method} {request.path}')
+
+    @app.after_request
+    def after_request(response):
+        """Ejecuta después de cada request"""
+        # Calcular tiempo de procesamiento
+        if hasattr(request, 'start_time'):
+            process_time = time.time() - request.start_time
+            response.headers['X-Process-Time'] = f'{process_time:.4f}'
+
+            # Log response
+            app.logger.debug(
+                f'Response: {response.status_code} - '
+                f'Time: {process_time:.4f}s'
+            )
+
+        return response
+
+    app.logger.info('✅ Middleware registered successfully')

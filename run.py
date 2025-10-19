@@ -4,37 +4,41 @@ RouteRite Optimizer - Punto de entrada principal
 Este archivo inicia el servidor Flask del microservicio de optimización
 """
 import os
-import logging
-from app import create_app
-from app.config import get_config
-
-# Obtener entorno de ejecución
-env = os.getenv('FLASK_ENV', 'development')
-
-# Crear instancia de la aplicación
-app = create_app(env)
-
-# Obtener configuración
-config = app.config['APP_CONFIG']
 
 if __name__ == '__main__':
-    # Obtener logger
-    logger = logging.getLogger('flask-optimizer')
+    from app import create_app
+
+    # Obtener entorno de ejecución
+    env = os.getenv('FLASK_ENV', 'development')
+
+    # Crear instancia de la aplicación
+    app = create_app(env)
+
+    # Puerto desde variable de entorno o configuración
+    port = int(os.getenv('PORT', app.config.get('PORT', 8000)))
+    host = os.getenv('HOST', app.config.get('HOST', '0.0.0.0'))
 
     # Log de inicio
-    logger.info(
-        "Starting Flask Optimizer Service",
-        extra={
-            'host': config.HOST,
-            'port': config.PORT,
-            'debug': config.DEBUG,
-            'environment': config.ENV
-        }
+    app.logger.info(f'Starting server on {host}:{port}')
+
+    # Correr app
+    # OPCIÓN 1: Sin reloader (sin duplicados, pero necesitas reiniciar manualmente)
+    # OPCIÓN 2: Con reloader (duplicados en logs de inicio, pero recarga automática)
+
+    # Descomenta la opción que prefieras:
+
+    # OPCIÓN 1: Sin auto-reload (recomendado para evitar duplicados)
+    app.run(
+        host=host,
+        port=port,
+        debug=app.config.get('DEBUG', False),
+        use_reloader=False  # ← Deshabilita el reloader
     )
 
-    # Iniciar servidor
-    app.run(
-        host=config.HOST,
-        port=config.PORT,
-        debug=config.DEBUG
-    )
+    # OPCIÓN 2: Con auto-reload (logs duplicados al inicio, pero recarga automática)
+    # app.run(
+    #     host=host,
+    #     port=port,
+    #     debug=app.config.get('DEBUG', False),
+    #     use_reloader=True
+    # )

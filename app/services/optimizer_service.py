@@ -1,0 +1,625 @@
+"""
+Servicio principal de optimización de itinerarios.
+
+Este módulo orquesta todo el proceso de optimización:
+- Preparación de datos (matrices, scores)
+- Construcción del modelo OR-Tools
+- Resolución con retry logic
+- Extracción de soluciones
+- Manejo de fallbacks
+- Formateo de respuesta
+"""
+
+from typing import Dict, List, Optional, Any
+import copy
+import logging
+
+from app.services.routing.model_builder import RoutingModelBuilder
+from app.services.routing.solver_engine import RoutingSolverEngine
+from app.services.routing.solution_extractor import SolutionExtractor
+from app.services.routing.fallback_handler import FallbackHandler
+
+
+# Configurar logger
+logger = logging.getLogger(__name__)
+
+
+class OptimizerService:
+    """
+    Servicio principal de optimización de itinerarios.
+
+    Orquesta todo el flujo desde la preparación de datos hasta
+    la generación de la solución final, manejando errores y
+    aplicando estrategias de fallback cuando es necesario.
+    """
+
+    def __init__(
+        self,
+        mapbox_service=None,
+        scoring_service=None,
+        debug: bool = True
+    ):
+        """
+        Args:
+            mapbox_service: Servicio para obtener matrices de distancia/tiempo
+            scoring_service: Servicio para calcular scores de lugares
+            debug: Activar modo debug con logging detallado
+        """
+        self.mapbox_service = mapbox_service
+        self.scoring_service = scoring_service
+        self.debug = debug
+
+        # Configuración de retry
+        self.max_attempts = 3
+        self.relaxation_strategy = 'progressive'  # 'progressive' o 'aggressive'
+
+    def optimize_itinerary(
+        self,
+        locations: List[dict],
+        preferences: dict,
+        distance_matrix: Optional[List[List[int]]] = None,
+        time_matrix: Optional[List[List[int]]] = None
+    ) -> Dict[str, Any]:
+        """
+        Flujo completo de optimización de itinerario.
+
+        Args:
+            locations: Lista de ubicaciones con metadata completa
+            preferences: Preferencias del usuario (budget_total, time windows, etc)
+            distance_matrix: Matriz de distancias (si ya está disponible)
+            time_matrix: Matriz de tiempos (si ya está disponible)
+
+        Returns:
+            dict: Solución optimizada con:
+                - route: Ruta detallada con horarios
+                - metrics: Métricas de la solución
+                - validation: Resultados de validación
+                - status: 'success', 'fallback', o 'failed'
+                - method: 'ortools' o 'greedy'
+                - metadata: Información adicional del proceso
+
+        Raises:
+            ValueError: Si los datos de entrada son inválidos
+            Exception: Si ocurre un error irrecuperable
+        """
+        # 1. Validar datos de entrada ANTES del try
+        # Los ValueError de validación deben propagarse directamente
+        self._validate_input(locations, preferences)
+
+        try:
+            if self.debug:
+                logger.info("="*60)
+                logger.info("🚀 INICIANDO OPTIMIZACIÓN DE ITINERARIO")
+                logger.info("="*60)
+                logger.info(f"Lugares: {len(locations)}")
+                logger.info(f"Presupuesto: ${preferences.get('budget_total', 'N/A')}")
+                logger.info(f"Tiempo: {preferences.get('start_time', 'N/A')} - {preferences.get('end_time', 'N/A')}")
+
+            # 2. Preparar datos (si es necesario)
+            prepared_data = self._prepare_data(
+                locations, preferences,
+                distance_matrix, time_matrix
+            )
+
+            # 3. Intentar optimización con OR-Tools
+            solution = self._attempt_optimization(
+                prepared_data,
+                max_attempts=self.max_attempts
+            )
+
+            # 4. Si no hay solución, diagnosticar y usar fallback
+            if not solution or solution.get('status') == 'failed':
+                if self.debug:
+                    logger.warning("⚠️ No se encontró solución óptima, usando fallback")
+
+                # Diagnosticar el problema
+                diagnosis = self._diagnose_failure(prepared_data)
+
+                # Generar solución greedy
+                solution = self._generate_fallback_solution(prepared_data)
+
+                # Agregar diagnóstico a la solución
+                if solution:
+                    solution['diagnosis'] = diagnosis
+
+            # 5. Formatear y enriquecer respuesta
+            final_output = self._format_output(solution, prepared_data)
+
+            if self.debug:
+                logger.info("="*60)
+                logger.info("✅ OPTIMIZACIÓN COMPLETADA")
+                logger.info(f"Status: {final_output.get('status')}")
+                logger.info(f"Método: {final_output.get('method')}")
+                logger.info(f"Lugares visitados: {final_output.get('metrics', {}).get('places_visited', 0)}")
+                logger.info("="*60)
+
+            return final_output
+
+        except ValueError:
+            # Re-lanzar ValueError para que pytest.raises lo capture
+            raise
+        except Exception as e:
+            logger.error(f"❌ Error en optimización: {e}", exc_info=True)
+
+            # Intentar generar una solución mínima para otros errores
+            try:
+                fallback = self._generate_minimal_fallback(locations, preferences)
+                fallback['error'] = str(e)
+                return fallback
+            except:
+                raise
+
+    def _validate_input(self, locations: List[dict], preferences: dict) -> None:
+        """
+        Valida que los datos de entrada sean correctos.
+
+        Raises:
+            ValueError: Si los datos son inválidos
+        """
+        if not locations:
+            raise ValueError("La lista de ubicaciones no puede estar vacía")
+
+        if len(locations) < 2:
+            raise ValueError("Se requieren al menos 2 ubicaciones (incluyendo depot)")
+
+        if not preferences:
+            raise ValueError("Las preferencias no pueden estar vacías")
+
+        # Validar que existe un depot válido
+        depot = preferences.get('depot', 0)
+        if depot < 0 or depot >= len(locations):
+            raise ValueError(f"Depot inválido: {depot}")
+
+        if self.debug:
+            logger.debug("✓ Validación de entrada exitosa")
+
+    def _prepare_data(
+        self,
+        locations: List[dict],
+        preferences: dict,
+        distance_matrix: Optional[List[List[int]]],
+        time_matrix: Optional[List[List[int]]]
+    ) -> Dict[str, Any]:
+        """
+        Prepara todos los datos necesarios para la optimización.
+
+        Si las matrices no están disponibles, las genera (si hay servicios).
+        Si los scores no están calculados, los calcula.
+        """
+        if self.debug:
+            logger.info("📊 Preparando datos...")
+
+        prepared = {
+            'locations': locations,
+            'distance_matrix': distance_matrix,
+            'time_matrix': time_matrix,
+            'preferences': copy.deepcopy(preferences)
+        }
+
+        # TODO: Si mapbox_service está disponible y no hay matrices, generarlas
+        # TODO: Si scoring_service está disponible, recalcular scores
+
+        # Por ahora, validar que al menos tengamos time_matrix
+        if not prepared['time_matrix']:
+            if self.debug:
+                logger.warning("⚠️ No hay time_matrix, generando matriz simple")
+            prepared['time_matrix'] = self._generate_simple_time_matrix(locations)
+
+        if not prepared['distance_matrix']:
+            if self.debug:
+                logger.warning("⚠️ No hay distance_matrix, usando time_matrix")
+            prepared['distance_matrix'] = prepared['time_matrix']
+
+        # Asegurar que las preferencias tengan valores por defecto
+        prepared['preferences'].setdefault('depot', 0)
+        prepared['preferences'].setdefault('budget_total', float('inf'))
+        prepared['preferences'].setdefault('start_time', '09:00')
+        prepared['preferences'].setdefault('end_time', '18:00')
+        prepared['preferences'].setdefault('debug', self.debug)
+
+        if self.debug:
+            logger.debug(f"✓ Datos preparados: {len(locations)} ubicaciones")
+
+        return prepared
+
+    def _attempt_optimization(
+        self,
+        data: Dict[str, Any],
+        max_attempts: int
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Intenta resolver el problema con relajaciones progresivas.
+
+        Args:
+            data: Datos preparados
+            max_attempts: Número máximo de intentos
+
+        Returns:
+            dict: Solución encontrada o None
+        """
+        if self.debug:
+            logger.info(f"🔄 Intentando optimización (máximo {max_attempts} intentos)")
+
+        current_preferences = data['preferences'].copy()
+
+        for attempt in range(1, max_attempts + 1):
+            if self.debug:
+                logger.info(f"\n{'='*60}")
+                logger.info(f"🔧 INTENTO {attempt}/{max_attempts}")
+                logger.info(f"{'='*60}")
+
+            try:
+                # 1. Construir modelo
+                if self.debug:
+                    logger.debug("Construyendo modelo OR-Tools...")
+
+                model_builder = RoutingModelBuilder(
+                    locations_data=data['locations'],
+                    distance_matrix=data['distance_matrix'],
+                    time_matrix=data['time_matrix'],
+                    preferences=current_preferences
+                )
+
+                manager, routing, transit_idx = model_builder.build()
+
+                if self.debug:
+                    logger.debug("✓ Modelo construido")
+
+                # 2. Configurar y resolver
+                if self.debug:
+                    logger.debug("Configurando solver...")
+
+                solver = RoutingSolverEngine(
+                    manager=manager,
+                    routing=routing,
+                    locations=data['locations'],
+                    preferences=current_preferences
+                )
+
+                solution = solver.configure_and_solve()
+
+                # 3. Si hay solución, extraerla
+                if solution:
+                    if self.debug:
+                        logger.info("✅ Solución encontrada!")
+
+                    extractor = SolutionExtractor(
+                        manager=manager,
+                        routing=routing,
+                        solution=solution,
+                        locations=data['locations'],
+                        time_matrix=data['time_matrix'],
+                        preferences=current_preferences
+                    )
+
+                    extracted = extractor.extract()
+
+                    if extracted and extracted.get('validation', {}).get('is_valid', False):
+                        if self.debug:
+                            logger.info(f"✓ Solución válida extraída en intento {attempt}")
+
+                        extracted['metadata'] = {
+                            'attempt': attempt,
+                            'method': 'ortools',
+                            'relaxations_applied': attempt - 1
+                        }
+
+                        return extracted
+                    else:
+                        if self.debug:
+                            logger.warning("⚠️ Solución extraída pero inválida")
+
+                else:
+                    if self.debug:
+                        logger.warning(f"⚠️ No se encontró solución en intento {attempt}")
+
+            except Exception as e:
+                logger.error(f"❌ Error en intento {attempt}: {e}")
+                if self.debug:
+                    logger.exception(e)
+
+            # 4. Si no es el último intento, relajar restricciones
+            if attempt < max_attempts:
+                if self.debug:
+                    logger.info(f"\n🔧 Relajando restricciones para intento {attempt + 1}...")
+
+                current_preferences = self._apply_relaxation(
+                    current_preferences,
+                    attempt
+                )
+
+        # No se encontró solución después de todos los intentos
+        if self.debug:
+            logger.warning(f"⚠️ No se encontró solución después de {max_attempts} intentos")
+
+        return None
+
+    def _apply_relaxation(self, preferences: dict, attempt: int) -> dict:
+        """
+        Aplica relajaciones progresivas según el intento.
+
+        Args:
+            preferences: Preferencias actuales
+            attempt: Número de intento (1-based)
+
+        Returns:
+            dict: Preferencias relajadas
+        """
+        relaxed = copy.deepcopy(preferences)
+
+        if self.relaxation_strategy == 'progressive':
+            # Estrategia progresiva: aumentar gradualmente
+
+            if attempt == 1:
+                # Intento 2: Relajación suave
+                relaxed = self._apply_soft_relaxation(relaxed)
+
+            elif attempt == 2:
+                # Intento 3: Relajación agresiva
+                relaxed = self._apply_aggressive_relaxation(relaxed)
+
+        else:  # aggressive
+            # Aplicar todas las relajaciones de una vez
+            relaxed = self._apply_aggressive_relaxation(relaxed)
+
+        if self.debug:
+            logger.debug(f"Relajaciones aplicadas:")
+            logger.debug(f"  - Time window: {relaxed.get('end_time')}")
+            logger.debug(f"  - Budget: ${relaxed.get('budget_total')}")
+            logger.debug(f"  - Penalty multiplier: {relaxed.get('penalty_multiplier', 'default')}")
+
+        return relaxed
+
+    def _apply_soft_relaxation(self, preferences: dict) -> dict:
+        """Aplica relajaciones suaves."""
+        handler = FallbackHandler([], preferences, debug=self.debug)
+
+        # +1 hora al time window
+        preferences = handler.apply_relaxation('increase_time_window', intensity=1)
+
+        # +15% presupuesto
+        preferences = handler.apply_relaxation('increase_budget', intensity=1)
+
+        # Aumentar penalizaciones para hacer lugares más opcionales
+        preferences = handler.apply_relaxation('increase_penalties', intensity=1)
+
+        return preferences
+
+    def _apply_aggressive_relaxation(self, preferences: dict) -> dict:
+        """Aplica relajaciones agresivas."""
+        handler = FallbackHandler([], preferences, debug=self.debug)
+
+        # +2 horas al time window
+        preferences = handler.apply_relaxation('increase_time_window', intensity=2)
+
+        # +30% presupuesto
+        preferences = handler.apply_relaxation('increase_budget', intensity=2)
+
+        # Reducir lugares requeridos
+        if preferences.get('min_visits', 0) > 1:
+            preferences['min_visits'] = max(1, preferences.get('min_visits', 1) - 1)
+
+        # Ignorar time windows locales
+        preferences = handler.apply_relaxation('ignore_time_windows', intensity=1)
+
+        # Aumentar penalizaciones significativamente
+        preferences = handler.apply_relaxation('increase_penalties', intensity=2)
+
+        return preferences
+
+    def _diagnose_failure(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Diagnostica por qué no se encontró solución.
+
+        Returns:
+            dict: Diagnóstico con issues y sugerencias
+        """
+        if self.debug:
+            logger.info("\n🔍 Diagnosticando problema...")
+
+        handler = FallbackHandler(
+            locations=data['locations'],
+            preferences=data['preferences'],
+            distance_matrix=data['distance_matrix'],
+            time_matrix=data['time_matrix'],
+            debug=self.debug
+        )
+
+        diagnosis = handler.diagnose_and_suggest()
+
+        if self.debug:
+            logger.info(f"\nDiagnóstico ({diagnosis['severity']}):")
+            logger.info(diagnosis['diagnosis'])
+            if diagnosis['suggestions']:
+                logger.info("\nSugerencias:")
+                for suggestion in diagnosis['suggestions']:
+                    logger.info(f"  • {suggestion}")
+
+        return diagnosis
+
+    def _generate_fallback_solution(self, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """
+        Genera solución usando algoritmo greedy.
+
+        Returns:
+            dict: Solución greedy o None
+        """
+        if self.debug:
+            logger.info("\n🔄 Generando solución greedy de fallback...")
+
+        try:
+            handler = FallbackHandler(
+                locations=data['locations'],
+                preferences=data['preferences'],
+                distance_matrix=data['distance_matrix'],
+                time_matrix=data['time_matrix'],
+                debug=self.debug
+            )
+
+            solution = handler.generate_greedy_fallback()
+
+            if solution:
+                solution['metadata'] = {
+                    'method': 'greedy',
+                    'reason': 'OR-Tools solver no encontró solución'
+                }
+
+                if self.debug:
+                    logger.info(f"✓ Solución greedy generada: {solution['metrics']['places_visited']} lugares")
+
+            return solution
+
+        except Exception as e:
+            logger.error(f"❌ Error generando fallback: {e}")
+            if self.debug:
+                logger.exception(e)
+            return None
+
+    def _generate_minimal_fallback(
+        self,
+        locations: List[dict],
+        preferences: dict
+    ) -> Dict[str, Any]:
+        """
+        Genera una solución mínima (solo depot) como último recurso.
+
+        Returns:
+            dict: Solución mínima
+        """
+        if self.debug:
+            logger.warning("⚠️ Generando solución mínima de emergencia")
+
+        depot = preferences.get('depot', 0)
+
+        # Si locations está vacío o depot es inválido, generar respuesta mínima
+        if not locations or depot < 0 or depot >= len(locations):
+            return {
+                'route': [],
+                'metrics': {
+                    'total_score': 0,
+                    'total_cost': 0,
+                    'total_travel_time': 0,
+                    'total_visit_time': 0,
+                    'total_time': 0,
+                    'places_visited': 0,
+                    'places_dropped': 0,
+                    'efficiency': 0
+                },
+                'validation': {
+                    'is_valid': False,
+                    'violations': ['Datos de entrada inválidos'],
+                    'warnings': [],
+                    'checks': {}
+                },
+                'status': 'failed',
+                'method': 'minimal',
+                'metadata': {
+                    'reason': 'Datos de entrada inválidos'
+                }
+            }
+
+        return {
+            'route': [
+                {
+                    'index': 0,
+                    'node': depot,
+                    'place_id': 'depot',
+                    'name': locations[depot].get('name', 'Punto de partida'),
+                    'arrival_time': preferences.get('start_time', '09:00'),
+                    'departure_time': preferences.get('start_time', '09:00'),
+                    'time_at_location': 0,
+                    'travel_time_from_previous': 0,
+                    'cost': 0,
+                    'score': 0,
+                    'is_depot': True
+                }
+            ],
+            'metrics': {
+                'total_score': 0,
+                'total_cost': 0,
+                'total_travel_time': 0,
+                'total_visit_time': 0,
+                'total_time': 0,
+                'places_visited': 0,
+                'places_dropped': len(locations) - 1,
+                'efficiency': 0
+            },
+            'validation': {
+                'is_valid': False,
+                'violations': ['No se pudo generar itinerario'],
+                'warnings': [],
+                'checks': {}
+            },
+            'status': 'failed',
+            'method': 'minimal',
+            'metadata': {
+                'reason': 'Error crítico en optimización'
+            }
+        }
+
+    def _format_output(
+        self,
+        solution: Optional[Dict[str, Any]],
+        data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """
+        Formatea la salida final agregando metadata adicional.
+
+        Args:
+            solution: Solución generada
+            data: Datos preparados
+
+        Returns:
+            dict: Solución formateada
+        """
+        if not solution:
+            return self._generate_minimal_fallback(
+                data['locations'],
+                data['preferences']
+            )
+
+        # Agregar información adicional
+        if 'metadata' not in solution:
+            solution['metadata'] = {}
+
+        solution['metadata']['num_locations_total'] = len(data['locations'])
+        solution['metadata']['preferences_used'] = {
+            'budget': data['preferences'].get('budget_total'),
+            'time_window': f"{data['preferences'].get('start_time')} - {data['preferences'].get('end_time')}"
+        }
+
+        return solution
+
+    def _generate_simple_time_matrix(self, locations: List[dict]) -> List[List[int]]:
+        """
+        Genera una matriz de tiempos simple basada en distancias euclidianas.
+
+        Args:
+            locations: Lista de ubicaciones
+
+        Returns:
+            list: Matriz de tiempos en segundos
+        """
+        n = len(locations)
+        matrix = [[0] * n for _ in range(n)]
+
+        for i in range(n):
+            for j in range(n):
+                if i == j:
+                    matrix[i][j] = 0
+                else:
+                    # Calcular distancia euclidiana simple
+                    lat1 = locations[i].get('location', {}).get('lat', locations[i].get('latitude', 0))
+                    lon1 = locations[i].get('location', {}).get('lng', locations[i].get('longitude', 0))
+                    lat2 = locations[j].get('location', {}).get('lat', locations[j].get('latitude', 0))
+                    lon2 = locations[j].get('location', {}).get('lng', locations[j].get('longitude', 0))
+
+                    # Distancia euclidiana aproximada en grados
+                    dist = ((lat2 - lat1)**2 + (lon2 - lon1)**2)**0.5
+
+                    # Convertir a tiempo aproximado (asumiendo ~40 km/h en ciudad)
+                    # 1 grado ≈ 111 km, 40 km/h = 0.011 km/s
+                    time_seconds = int(dist * 111 * 1000 / 11)  # aproximación
+                    matrix[i][j] = max(60, time_seconds)  # mínimo 1 minuto
+
+        return matrix

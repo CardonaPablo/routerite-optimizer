@@ -1,139 +1,128 @@
-import os
-import logging
-from dataclasses import dataclass
-from typing import Optional, Dict, Any
+# app/config.py - CONFIGURACIÓN
 
-# Intentar importar dotenv, si está disponible
+import os
+from datetime import timedelta
+
+# Intentar cargar dotenv
 try:
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
-    logging.warning("dotenv no está instalado, las variables de entorno deben estar configuradas manualmente")
+    pass
 
 
-def _str_to_bool(value: str) -> bool:
-    """Convierte una cadena a booleano."""
-    if not value:
-        return False
-    return value.lower() in ('true', 'yes', '1', 'y', 't')
-
-
-@dataclass
 class Config:
-    """Configuración base para el microservicio Flask Optimizer."""
-    # Flask Configuration
-    SECRET_KEY: str = os.getenv('SECRET_KEY', 'dev-secret-key-change-in-production')
-    DEBUG: bool = _str_to_bool(os.getenv('DEBUG', 'False'))
-    TESTING: bool = _str_to_bool(os.getenv('TESTING', 'False'))
-    ENV: str = os.getenv('FLASK_ENV', 'development')
+    """Configuración base"""
 
-    # Server Configuration
-    HOST: str = os.getenv('HOST', '0.0.0.0')
-    PORT: int = int(os.getenv('PORT', '5000'))
+    # App config
+    APP_NAME = 'RouteRite Optimization Service'
+    VERSION = '1.0.0'
+    DEBUG = False
+    TESTING = False
+    ENV = 'development'
 
-    # Mapbox Configuration
-    MAPBOX_ACCESS_TOKEN: str = os.environ.get('MAPBOX_ACCESS_TOKEN', '')
-    MAPBOX_API_URL: str = os.getenv('MAPBOX_API_URL', 'https://api.mapbox.com')
-    MAPBOX_TIMEOUT: int = int(os.getenv('MAPBOX_TIMEOUT', '10'))
-    MAPBOX_MAX_RETRIES: int = int(os.getenv('MAPBOX_MAX_RETRIES', '2'))
+    # Secret key
+    SECRET_KEY = os.getenv('SECRET_KEY', 'dev-secret-key-change-in-production')
 
-    # Authentication
-    API_KEY: str = os.environ.get('API_KEY', '')
+    # CORS
+    ALLOWED_ORIGINS = os.getenv('ALLOWED_ORIGINS', '*').split(',')
+
+    # OR-Tools config
+    ORTOOLS_VERSION = '9.11'
+    SOLVER_TIME_LIMIT = int(os.getenv('SOLVER_TIME_LIMIT', '30'))
+    SOLVER_TIMEOUT_SECONDS = int(os.getenv('SOLVER_TIMEOUT_SECONDS', '30'))
+    PENALTY_BASE_MULTIPLIER = int(os.getenv('PENALTY_BASE_MULTIPLIER', '5000'))
+    MAX_RELAXATION_ATTEMPTS = int(os.getenv('MAX_RELAXATION_ATTEMPTS', '3'))
 
     # Optimization Settings
-    SOLVER_TIMEOUT_SECONDS: int = int(os.getenv('SOLVER_TIMEOUT_SECONDS', '60'))
-    MAX_CANDIDATES: int = int(os.getenv('MAX_CANDIDATES', '50'))
-    DEFAULT_ACTIVITIES: int = int(os.getenv('DEFAULT_ACTIVITIES', '5'))
-    MIN_ACTIVITIES: int = int(os.getenv('MIN_ACTIVITIES', '3'))
-    MAX_ACTIVITIES: int = int(os.getenv('MAX_ACTIVITIES', '7'))
+    MAX_CANDIDATES = int(os.getenv('MAX_CANDIDATES', '50'))
+    DEFAULT_ACTIVITIES = int(os.getenv('DEFAULT_ACTIVITIES', '5'))
+    MIN_ACTIVITIES = int(os.getenv('MIN_ACTIVITIES', '3'))
+    MAX_ACTIVITIES = int(os.getenv('MAX_ACTIVITIES', '7'))
 
     # Constraints Defaults
-    MAX_TRAVEL_TIME_BETWEEN: int = int(os.getenv('MAX_TRAVEL_TIME_BETWEEN', '30'))
-    TOTAL_TRAVEL_TIME_BUDGET_RATIO: float = float(os.getenv('TOTAL_TRAVEL_TIME_BUDGET_RATIO', '0.25'))
-    MAX_COST_PER_ACTIVITY_RATIO: float = float(os.getenv('MAX_COST_PER_ACTIVITY_RATIO', '0.5'))
-    MIN_VISIT_DURATION: int = int(os.getenv('MIN_VISIT_DURATION', '45'))
+    MAX_TRAVEL_TIME_BETWEEN = int(os.getenv('MAX_TRAVEL_TIME_BETWEEN', '30'))
+    TOTAL_TRAVEL_TIME_BUDGET_RATIO = float(os.getenv('TOTAL_TRAVEL_TIME_BUDGET_RATIO', '0.25'))
+    MAX_COST_PER_ACTIVITY_RATIO = float(os.getenv('MAX_COST_PER_ACTIVITY_RATIO', '0.5'))
+    MIN_VISIT_DURATION = int(os.getenv('MIN_VISIT_DURATION', '45'))
 
-    # Logging Configuration
-    LOG_LEVEL: str = os.getenv('LOG_LEVEL', 'INFO')
-    LOG_FORMAT: str = os.getenv('LOG_FORMAT', 'json')
+    # External services - Mapbox
+    MAPBOX_API_KEY = os.getenv('MAPBOX_API_KEY', os.getenv('MAPBOX_ACCESS_TOKEN', ''))
+    MAPBOX_ACCESS_TOKEN = os.getenv('MAPBOX_ACCESS_TOKEN', os.getenv('MAPBOX_API_KEY', ''))
+    MAPBOX_BASE_URL = os.getenv('MAPBOX_BASE_URL', 'https://api.mapbox.com')
+    MAPBOX_API_URL = os.getenv('MAPBOX_API_URL', 'https://api.mapbox.com')
+    MAPBOX_TIMEOUT = int(os.getenv('MAPBOX_TIMEOUT', '10'))
+    MAPBOX_MAX_RETRIES = int(os.getenv('MAPBOX_MAX_RETRIES', '2'))
 
-    def validate(self) -> None:
-        """Valida la configuración y lanza ValueError si es inválida."""
-        errors = []
+    # Authentication
+    API_KEY = os.getenv('API_KEY', '')
 
-        # Validar tokens y claves requeridas
-        if not self.MAPBOX_ACCESS_TOKEN:
-            errors.append("MAPBOX_ACCESS_TOKEN no está configurado")
-        if not self.API_KEY:
-            errors.append("API_KEY no está configurado")
+    # Cache config (en memoria)
+    CACHE_TTL = int(os.getenv('CACHE_TTL', '3600'))
 
-        if not self.MAPBOX_ACCESS_TOKEN.startswith('pk.'):
-            errors.append("MAPBOX_ACCESS_TOKEN debe comenzar con 'pk.'")
+    # Rate limiting
+    RATE_LIMIT_ENABLED = os.getenv('RATE_LIMIT_ENABLED', 'true').lower() == 'true'
+    RATE_LIMIT_PER_MINUTE = int(os.getenv('RATE_LIMIT_PER_MINUTE', '60'))
 
-        if self.MAPBOX_TIMEOUT <= 0:
-            errors.append("MAPBOX_TIMEOUT debe ser positivo")
+    # Logging
+    LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')
+    LOG_FORMAT = os.getenv('LOG_FORMAT', 'text')
 
-        # Validar rangos numéricos
-        if self.SOLVER_TIMEOUT_SECONDS <= 0:
-            errors.append(f"SOLVER_TIMEOUT_SECONDS debe ser positivo, valor actual: {self.SOLVER_TIMEOUT_SECONDS}")
-        if self.MAX_CANDIDATES <= 0:
-            errors.append(f"MAX_CANDIDATES debe ser positivo, valor actual: {self.MAX_CANDIDATES}")
-        if not (0 < self.MIN_ACTIVITIES <= self.DEFAULT_ACTIVITIES <= self.MAX_ACTIVITIES):
-            errors.append(f"Relación inválida: MIN_ACTIVITIES ({self.MIN_ACTIVITIES}) <= DEFAULT_ACTIVITIES ({self.DEFAULT_ACTIVITIES}) <= MAX_ACTIVITIES ({self.MAX_ACTIVITIES})")
-        if not (0 < self.TOTAL_TRAVEL_TIME_BUDGET_RATIO < 1):
-            errors.append(f"TOTAL_TRAVEL_TIME_BUDGET_RATIO debe estar entre 0 y 1, valor actual: {self.TOTAL_TRAVEL_TIME_BUDGET_RATIO}")
-        if not (0 < self.MAX_COST_PER_ACTIVITY_RATIO < 1):
-            errors.append(f"MAX_COST_PER_ACTIVITY_RATIO debe estar entre 0 y 1, valor actual: {self.MAX_COST_PER_ACTIVITY_RATIO}")
+    # Request timeout
+    REQUEST_TIMEOUT = int(os.getenv('REQUEST_TIMEOUT', '35'))
 
-        if errors:
-            raise ValueError("\n".join(errors))
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Convierte la configuración a un diccionario."""
-        return {
-            # Excluir valores sensibles
-            'ENV': self.ENV,
-            'DEBUG': self.DEBUG,
-            'TESTING': self.TESTING,
-            'HOST': self.HOST,
-            'PORT': self.PORT,
-            'MAPBOX_ACCESS_TOKEN_CONFIGURED': bool(self.MAPBOX_ACCESS_TOKEN),
-            'API_KEY_CONFIGURED': bool(self.API_KEY),
-            'SOLVER_TIMEOUT_SECONDS': self.SOLVER_TIMEOUT_SECONDS,
-            'MAX_CANDIDATES': self.MAX_CANDIDATES,
-            'LOG_LEVEL': self.LOG_LEVEL,
-        }
+    # Server Configuration
+    HOST = os.getenv('HOST', '0.0.0.0')
+    PORT = int(os.getenv('PORT', '8000'))
 
 
-def get_config(env: Optional[str] = None) -> Config:
+class DevelopmentConfig(Config):
+    """Configuración para desarrollo"""
+    DEBUG = True
+    LOG_LEVEL = 'DEBUG'
+    TESTING = False
+    ENV = 'development'
+
+
+class TestingConfig(Config):
+    """Configuración para testing"""
+    TESTING = True
+    DEBUG = True
+    ENV = 'testing'
+    # Timeouts más cortos para tests
+    SOLVER_TIME_LIMIT = 5
+    SOLVER_TIMEOUT_SECONDS = 5
+    REQUEST_TIMEOUT = 10
+
+
+class ProductionConfig(Config):
+    """Configuración para producción"""
+    DEBUG = False
+    TESTING = False
+    ENV = 'production'
+    LOG_LEVEL = 'WARNING'
+    # Valores más restrictivos en producción
+    RATE_LIMIT_PER_MINUTE = 30
+    SOLVER_TIME_LIMIT = 25
+    SOLVER_TIMEOUT_SECONDS = 25
+
+
+config_by_name = {
+    'development': DevelopmentConfig,
+    'testing': TestingConfig,
+    'production': ProductionConfig,
+    'default': DevelopmentConfig
+}
+
+
+def get_config(config_name='development'):
     """
-    Crea y retorna la configuración basada en el entorno especificado.
+    Obtiene la configuración según el nombre del ambiente
 
     Args:
-        env: El entorno ('development', 'production', 'testing').
-             Si es None, se lee de la variable de entorno FLASK_ENV.
+        config_name: Nombre del ambiente
 
     Returns:
-        Config: Instancia de configuración validada
+        Clase de configuración
     """
-    if env is None:
-        env = os.getenv('FLASK_ENV', 'development')
-
-    config = Config()
-
-    # Valores específicos para cada entorno
-    if env == 'development':
-        config.DEBUG = True
-    elif env == 'production':
-        config.DEBUG = False
-        # Asegurar que no se use una clave secreta por defecto en producción
-        if config.SECRET_KEY == 'dev-secret-key-change-in-production':
-            raise ValueError("SECRET_KEY debe configurarse explícitamente en producción")
-    elif env == 'testing':
-        config.TESTING = True
-        config.DEBUG = True
-
-    # Validar la configuración
-    config.validate()
-
-    return config
+    return config_by_name.get(config_name, config_by_name['default'])

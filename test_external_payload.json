@@ -1,0 +1,131 @@
+{
+  "itinerary": {
+    "id": 123,
+    "date": "2025-10-16",
+    "origin": {
+      "lat": 20.6737,
+      "lng": -103.3444
+    },
+    "time_window": {
+      "start": "08:00",
+      "end": "20:00",
+      "total_minutes": 720
+    },
+    "budget": {
+      "total": 500,
+      "avg_per_activity": 100,
+      "max_per_activity": 200
+    },
+    "constraints": {
+      "activities": {
+        "min": 3,
+        "max": 5,
+        "target": 5
+      },
+      "travel": {
+        "max_travel_time_between": 30,
+        "total_travel_time_budget": 120
+      }
+    },
+    "preferences": {
+      "experience_type_ids": [
+        "cultura",
+        "gastronomia"
+      ],
+      "prioritize_quality": true,
+      "balance_categories": true
+    }
+  },
+  "candidate_places": [
+    {
+      "fsq_id": "place_1",
+      "name": "Museo Caba\u00f1as",
+      "location": {
+        "lat": 20.6756,
+        "lng": -103.3419
+      },
+      "category": {
+        "id": "cultura",
+        "name": "Cultural"
+      },
+      "rating": 8.5,
+      "price_level": 2,
+      "distance_from_origin": 500,
+      "score": 95,
+      "estimated_cost": 70,
+      "estimated_duration": 120,
+      "photos": [
+        "https://example.com/photo1.jpg"
+      ],
+      "hours": {
+        "display": "09:00 - 18:00",
+        "is_open": true,
+        "opening_time": "09:00",
+        "closing_time": "18:00"
+      },
+      "description": "Museo hist\u00f3rico con obras de Jos\u00e9 Clemente Orozco"
+    },
+    {
+      "fsq_id": "place_2",
+      "name": "Teatro Degollado",
+      "location": {
+        "lat": 20.6764,
+        "lng": -103.3456
+      },
+      "category": {
+        "id": "cultura",
+        "name": "Cultural"
+      },
+      "rating": 8.2,
+      "price_level": 3,
+      "distance_from_origin": 650,
+      "score": 88,
+      "estimated_cost": 0,
+      "estimated_duration": 90,
+      "photos": [
+        "https://example.com/photo2.jpg"
+      ],
+      "hours": {
+        "display": "10:00 - 20:00",
+        "is_open": true,
+        "opening_time": "10:00",
+        "closing_time": "20:00"
+      },
+      "description": "Hist\u00f3rico teatro neocl\u00e1sico"
+    },
+    {
+      "fsq_id": "place_3",
+      "name": "Mercado Libertad",
+      "location": {
+        "lat": 20.6767,
+        "lng": -103.3437
+      },
+      "category": {
+        "id": "gastronomia",
+        "name": "Gastronom\u00eda"
+      },
+      "rating": 7.9,
+      "price_level": 1,
+      "distance_from_origin": 700,
+      "score": 85,
+      "estimated_cost": 150,
+      "estimated_duration": 90,
+      "photos": [
+        "https://example.com/photo3.jpg"
+      ],
+      "hours": {
+        "display": "07:00 - 21:00",
+        "is_open": true,
+        "opening_time": "07:00",
+        "closing_time": "21:00"
+      },
+      "description": "Mercado tradicional con gran variedad de productos"
+    }
+  ],
+  "metadata": {
+    "request_id": "req_test_12345",
+    "destination": "Guadalajara",
+    "travelers_count": 2,
+    "timestamp": "2025-10-16T10:00:00Z"
+  }
+}

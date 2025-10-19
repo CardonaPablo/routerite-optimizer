@@ -386,9 +386,10 @@ class OptimizationMetadata(BaseModel):
 class OptimizationResponse(BaseModel):
     """
     Respuesta unificada para la solicitud de optimización de itinerario.
+    Coincide con la estructura esperada por el cliente TypeScript.
     """
     success: bool = Field(True, description="Indica si la optimización fue exitosa")
-    request_id: str = Field(..., description="UUID del request original")
+    request_id: str = Field(..., description="ID del request original")
     itinerary_id: int = Field(..., description="ID del itinerario")
     optimized_activities: List[OptimizedActivity] = Field(..., min_items=1, description="Lista de actividades optimizadas")
     summary: SummaryData = Field(..., description="Resumen estadístico del itinerario")
@@ -414,6 +415,58 @@ class OptimizationResponse(BaseModel):
                 raise ValueError("Las actividades optimizadas deben estar ordenadas por el campo 'sequence'")
 
         return self
+
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        Convierte el objeto a un diccionario compatible con la interfaz TypeScript.
+        Útil para serialización personalizada y garantizar compatibilidad.
+
+        Returns:
+            Dict[str, Any]: Diccionario con todos los campos del objeto
+        """
+        return {
+            "success": self.success,
+            "request_id": self.request_id,
+            "itinerary_id": self.itinerary_id,
+            "optimized_activities": [activity.to_dict() for activity in self.optimized_activities],
+            "summary": {
+                "activities_count": self.summary.activities_count,
+                "time_stats": {
+                    "first_arrival": self.summary.time_stats.first_arrival,
+                    "last_departure": self.summary.time_stats.last_departure,
+                    "total_duration_minutes": self.summary.time_stats.total_duration_minutes,
+                    "total_visit_time_minutes": self.summary.time_stats.total_visit_time_minutes,
+                    "total_travel_time_minutes": self.summary.time_stats.total_travel_time_minutes,
+                    "time_utilization": self.summary.time_stats.time_utilization,
+                },
+                "budget_stats": {
+                    "total_estimated_cost": self.summary.budget_stats.total_estimated_cost,
+                    "budget_available": self.summary.budget_stats.budget_available,
+                    "budget_remaining": self.summary.budget_stats.budget_remaining,
+                    "budget_utilization": self.summary.budget_stats.budget_utilization,
+                    "currency": self.summary.budget_stats.currency,
+                },
+                "quality_stats": {
+                    "average_score": self.summary.quality_stats.average_score,
+                    "average_rating": self.summary.quality_stats.average_rating,
+                    "categories_distribution": self.summary.quality_stats.categories_distribution,
+                },
+            },
+            "optimization_info": {
+                "solution_status": self.optimization_info.solution_status,
+                "objective_value": self.optimization_info.objective_value,
+                "solve_time_seconds": self.optimization_info.solve_time_seconds,
+                "candidates_provided": self.optimization_info.candidates_provided,
+                "candidates_selected": self.optimization_info.candidates_selected,
+                "selection_ratio": self.optimization_info.selection_ratio,
+                "algorithm": self.optimization_info.algorithm,
+            },
+            "metadata": {
+                "generated_at": self.metadata.generated_at,
+                "processor": self.metadata.processor,
+                "optimization_model": self.metadata.optimization_model,
+            },
+        }
 
 
 # Modelos de error y diagnóstico
@@ -497,18 +550,52 @@ class SolverStats(BaseModel):
 
 class OptimizationErrorResponse(BaseModel):
     success: bool = Field(False, description="Indica si la optimización fue exitosa")
-    request_id: str = Field(..., description="UUID del request original")
+    request_id: str = Field(..., description="ID del request original")
     itinerary_id: int = Field(..., description="ID del itinerario")
-    error: ErrorData
-    solver_stats: SolverStats
+    error: ErrorData = Field(..., description="Información detallada del error")
+    solver_stats: Optional[SolverStats] = None
 
-    @model_validator(mode='after')
-    def validate_error_present(self):
-        if self.success:
-            raise ValueError('success debe ser False en respuestas de error')
-        if not self.error:
-            raise ValueError('Debe proporcionar información de error en el campo error')
-        return self
+    def to_dict(self) -> Dict[str, Any]:
+        """Convierte el objeto a un diccionario."""
+        result = {
+            "success": self.success,
+            "request_id": self.request_id,
+            "itinerary_id": self.itinerary_id,
+            "error": {
+                "code": self.error.code,
+                "message": self.error.message,
+                "diagnosis": {
+                    "primary_issue": self.error.diagnosis.primary_issue,
+                    "details": self.error.diagnosis.details,
+                    "constraints_violated": self.error.diagnosis.constraints_violated,
+                },
+                "suggestions": [
+                    {
+                        "action": suggestion.action,
+                        "description": suggestion.description,
+                        "example": suggestion.example,
+                        "impact": suggestion.impact,
+                        "reason": suggestion.reason,
+                    }
+                    for suggestion in self.error.suggestions
+                ],
+                "alternative_options": {
+                    "relaxed_solution_available": self.error.alternative_options.relaxed_solution_available,
+                    "retry_recommended": self.error.alternative_options.retry_recommended,
+                    "fallback_mode": self.error.alternative_options.fallback_mode,
+                },
+            }
+        }
+
+        if self.solver_stats:
+            result["solver_stats"] = {
+                "solution_status": self.solver_stats.solution_status,
+                "solve_time_seconds": self.solver_stats.solve_time_seconds,
+                "candidates_evaluated": self.solver_stats.candidates_evaluated,
+                "feasibility_checks_performed": self.solver_stats.feasibility_checks_performed,
+            }
+
+        return result
 
 
 class HealthResponse(BaseModel):

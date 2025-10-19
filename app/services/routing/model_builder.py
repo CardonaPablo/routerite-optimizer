@@ -1,0 +1,382 @@
+from typing import List, Tuple, Optional
+
+
+# Intentar import de OR-Tools; si no está disponible, crear stubs para permitir pruebas ligeras.
+try:
+    from ortools.constraint_solver import pywrapcp
+except Exception:
+    class _StubRoutingIndexManager:
+        def __init__(self, num_nodes, num_vehicles, depot):
+            self.num_nodes = num_nodes
+            self.num_vehicles = num_vehicles
+            self.depot = depot
+
+        def IndexToNode(self, index: int) -> int:
+            # En el stub, el índice de routing coincide con el nodo
+            return index
+
+        def NodeToIndex(self, node: int) -> int:
+            # En el stub, el índice y el nodo son iguales
+            return node
+
+    class _StubRoutingModel:
+        def __init__(self, manager):
+            self.manager = manager
+            self._callbacks = {}
+
+        def RegisterTransitCallback(self, func):
+            idx = len(self._callbacks)
+            self._callbacks[idx] = func
+            return idx
+
+        def SetArcCostEvaluatorOfAllVehicles(self, idx):
+            self._arc_evaluator = idx
+
+        # Minimal stubs to support calls from model_builder tests
+        def AddDimension(self, evaluator_index, slack_max, capacity, fix_start_cumul_to_zero, name):
+            # Accept values but do nothing in stub
+            return None
+
+        def AddConstantDimension(self, increment, capacity, fix_start_cumul_to_zero, name):
+            return None
+
+        def GetDimensionOrDie(self, name):
+            # Return a minimal dimension-like object
+            class _Dim:
+                def CumulVar(self, index):
+                    class _Var:
+                        def SetRange(self, a, b):
+                            return None
+                    return _Var()
+            return _Dim()
+
+        def End(self, vehicle_id):
+            # Simplified: return depot index (0)
+            return 0
+
+        def IsEnd(self, index):
+            # Simplified: treat index 0 as end
+            return index == 0
+
+        def AddDisjunction(self, indices, penalty):
+            return None
+
+    class _StubPywrap:
+        RoutingIndexManager = _StubRoutingIndexManager
+        RoutingModel = _StubRoutingModel
+
+    pywrapcp = _StubPywrap()
+
+
+class RoutingModelBuilder:
+    """
+    Construye el modelo de routing de OR-Tools
+    """
+
+    def __init__(
+        self,
+        locations_data: List[dict],
+        distance_matrix: Optional[List[List[int]]],
+        time_matrix: Optional[List[List[int]]],
+        preferences: Optional[dict] = None,
+    ):
+        """
+        Args:
+            locations_data: Lista de lugares candidatos con metadata
+            distance_matrix: Matriz de distancias (enteros, por ejemplo metros)
+            time_matrix: Matriz de tiempos (enteros, por ejemplo segundos)
+            preferences: Parámetros del viaje (budget, time windows, etc)
+        """
+        self.locations = locations_data or []
+        self.distance_matrix = distance_matrix
+        self.time_matrix = time_matrix
+        self.preferences = preferences or {}
+        self.num_locations = len(self.locations)
+
+        # preferencias por defecto
+        self.num_vehicles = int(self.preferences.get("num_vehicles", 1))
+        self.depot = int(self.preferences.get("depot", 0))
+        # metric: 'distance' or 'time'
+        self.metric = self.preferences.get("metric", "distance")
+
+        # Internal handles
+        self.manager: Optional[pywrapcp.RoutingIndexManager] = None
+        self.routing: Optional[pywrapcp.RoutingModel] = None
+        self._transit_callback_index: Optional[int] = None
+
+    def build(self) -> Tuple[pywrapcp.RoutingIndexManager, pywrapcp.RoutingModel, int]:
+        """
+        Construye y retorna el modelo completo.
+        Este método SOLO debe configurar el modelo, no resolverlo
+
+        Returns:
+            tuple: (manager, routing, transit_callback_index)
+        """
+        try:
+            # 1. Crear componentes básicos
+            manager = self._create_manager()
+            routing = self._create_routing_model(manager)
+            transit_callback_index = self._register_transit_callback(manager, routing)
+
+            # 2. Configurar dimensiones y restricciones
+            if self.preferences.get('min_visits') is not None:
+                self._add_visit_dimension(manager, routing)
+
+            if self.time_matrix:
+                self._add_time_dimension(manager, routing)
+
+            if self.preferences.get('penalties_enabled', True):
+                self._add_node_penalties(manager, routing)
+
+            # 3. Almacenar referencias
+            self.manager = manager
+            self.routing = routing
+            self._transit_callback_index = transit_callback_index
+
+            return manager, routing, transit_callback_index
+
+        except Exception as e:
+            print(f"Error en build(): {str(e)}")
+            raise
+
+    def _create_manager(self) -> pywrapcp.RoutingIndexManager:
+        """Crea el RoutingIndexManager"""
+        # OR-Tools manager espera num_nodes, num_vehicles, depot index
+        num_nodes = max(1, self.num_locations)
+        manager = pywrapcp.RoutingIndexManager(num_nodes, self.num_vehicles, self.depot)
+        return manager
+
+    def _create_routing_model(self, manager: pywrapcp.RoutingIndexManager) -> pywrapcp.RoutingModel:
+        """Crea el RoutingModel"""
+        routing = pywrapcp.RoutingModel(manager)
+        return routing
+
+    def _register_transit_callback(self, manager: pywrapcp.RoutingIndexManager, routing: pywrapcp.RoutingModel) -> int:
+        """
+        Registra la función de callback para calcular distancia/tiempo entre dos nodos
+        Devuelve el índice del callback registrado
+        """
+        # Choose matrix according to metric preference
+        matrix = None
+        if self.metric == "time" and self.time_matrix is not None:
+            matrix = self.time_matrix
+        elif self.distance_matrix is not None:
+            matrix = self.distance_matrix
+        elif self.time_matrix is not None:
+            matrix = self.time_matrix
+
+        if matrix is None:
+            # Fallback: zero matrix
+            size = int(max(1, self.num_locations))
+            matrix = [[0 for _ in range(size)] for _ in range(size)]
+
+        # Ensure matrix is square and covers expected nodes. If matrix smaller than num_locations, pad with large values.
+        # Make sure matrix is a list of rows (handles numpy arrays or other iterables)
+        if not isinstance(matrix, list):
+            try:
+                matrix = list(matrix)
+            except Exception:
+                size = int(max(1, self.num_locations))
+                matrix = [[0 for _ in range(size)] for _ in range(size)]
+
+        n = max(len(matrix), self.num_locations)
+        prepared = [[0] * n for _ in range(n)]
+        for i in range(n):
+            for j in range(n):
+                try:
+                    prepared[i][j] = int(matrix[i][j])
+                except Exception:
+                    # If out of range, set a large cost to discourage
+                    prepared[i][j] = 10 ** 6
+
+        def transit_callback(from_index: int, to_index: int) -> int:
+            # Convert from routing variable Index to matrix NodeIndex.
+            from_node = manager.IndexToNode(from_index)
+            to_node = manager.IndexToNode(to_index)
+            # Safety: clamp indices
+            if from_node < 0 or from_node >= len(prepared) or to_node < 0 or to_node >= len(prepared):
+                return 10 ** 6
+            return prepared[from_node][to_node]
+
+        transit_callback_index = routing.RegisterTransitCallback(transit_callback)
+
+        # Set the cost of travel
+        # Some stub implementations may not implement this method; guard with hasattr
+        if hasattr(routing, "SetArcCostEvaluatorOfAllVehicles"):
+            routing.SetArcCostEvaluatorOfAllVehicles(transit_callback_index)
+
+        return transit_callback_index
+
+    def _add_visit_dimension(self, manager: pywrapcp.RoutingIndexManager, routing: pywrapcp.RoutingModel) -> None:
+        """Agrega dimensión para contar visitas y restricciones de mínimo/máximo"""
+        try:
+            dimension_name = 'Visits'
+            routing.AddConstantDimension(
+                1,  # increment by 1 for each location visited
+                self.num_locations,  # maximum value
+                1,  # start cumul to zero (int required by pywrapcp C API)
+                dimension_name)
+
+            visit_dimension = routing.GetDimensionOrDie(dimension_name)
+
+            # Configurar restricciones de visitas para cada vehículo
+            for vehicle_id in range(self.num_vehicles):
+                end_index = routing.End(vehicle_id)
+                min_visits = self.preferences.get('min_visits', 1)
+                max_visits = self.preferences.get('max_visits', self.num_locations - 1)
+
+                visit_dimension.CumulVar(end_index).SetRange(min_visits, max_visits)
+
+        except Exception as e:
+            print(f"Error en _add_visit_dimension(): {str(e)}")
+            raise
+
+    def _add_time_dimension(self, manager: pywrapcp.RoutingIndexManager, routing: pywrapcp.RoutingModel) -> None:
+        """Agrega dimensión de tiempo y time windows"""
+        try:
+            print("\nDebug: Iniciando configuración de dimensión de tiempo...")
+
+            def time_callback(from_index: int, to_index: int) -> int:
+                """Returns travel time + service time"""
+                from_node = manager.IndexToNode(from_index)
+                to_node = manager.IndexToNode(to_index)
+
+                # Validación de índices
+                if (from_node >= len(self.time_matrix) or
+                    to_node >= len(self.time_matrix) or
+                    from_node < 0 or to_node < 0):
+                    print(f"Debug: Índices inválidos en time_callback: from={from_node}, to={to_node}")
+                    return 0
+
+                # Obtener tiempo base de viaje
+                travel_time = self.time_matrix[from_node][to_node]
+                if travel_time < 0:
+                    print(f"Debug: Tiempo negativo encontrado: {travel_time}")
+                    travel_time = 0
+
+                total_time = travel_time
+
+                # Agregar tiempo de servicio solo si:
+                # 1. No es viaje al depot
+                # 2. No es viaje desde el último nodo de regreso al depot
+                if to_node > 0 and not routing.IsEnd(to_index):
+                    service_time = self.locations[to_node].get('duration_minutes', 0) * 60
+                    if service_time < 0:
+                        print(f"Debug: Tiempo de servicio negativo encontrado: {service_time}")
+                        service_time = 0
+                    total_time += service_time
+
+                # print(f"Debug: Tiempo calculado {from_node}->{to_node}: viaje={travel_time}, total={total_time}")
+                return int(total_time)
+
+            # Registrar callback
+            print("\nDebug: Registrando time callback...")
+            time_callback_index = routing.RegisterTransitCallback(time_callback)
+
+            # Configuración más permisiva de tiempo
+            print("\nDebug: Configurando dimensión de tiempo...")
+            horizon = 24 * 60 * 60  # 24 horas en segundos
+            slack_max = 2 * 60 * 60  # 2 horas de slack
+
+            # Validar que tenemos tiempos razonables
+            total_service_time = sum(
+                loc.get('duration_minutes', 0) * 60
+                for loc in self.locations[1:]  # Skip depot
+            )
+            print(f"Debug: Tiempo total de servicio: {total_service_time/3600:.2f} horas")
+
+            max_travel_time = max(
+                max(row) for row in self.time_matrix
+            )
+            print(f"Debug: Tiempo máximo de viaje: {max_travel_time/3600:.2f} horas")
+
+            # Asegurarse que el horizonte sea suficiente
+            min_horizon_needed = total_service_time + (max_travel_time * self.num_locations)
+            horizon = max(horizon, min_horizon_needed * 1.5)  # Añadir 50% extra
+            # Asegurar que horizon y slack_max sean enteros (OR-Tools espera int64)
+            horizon = int(horizon)
+            slack_max = int(slack_max)
+
+            print(f"Debug: Horizonte de tiempo ajustado a {horizon/3600:.2f} horas")
+
+            # Añadir la dimensión con configuración más permisiva
+            routing.AddDimension(
+                time_callback_index,
+                slack_max,  # slack máximo (2 horas)
+                horizon,    # horizonte de tiempo ajustado
+                True,      # fix_start_cumul_to_zero debe ser un booleano
+                'Time'
+            )
+
+            print("\nDebug: Dimensión de tiempo añadida exitosamente")
+            time_dimension = routing.GetDimensionOrDie('Time')
+
+            # Time windows más permisivos
+            print("\nDebug: Configurando time windows...")
+            for location_idx, location in enumerate(self.locations):
+                if 'opening_time' in location and 'closing_time' in location:
+                    index = manager.NodeToIndex(location_idx)
+                    opening_time = self._time_to_seconds(location['opening_time'])
+                    closing_time = self._time_to_seconds(location['closing_time'])
+
+                    # Validar time windows
+                    if opening_time >= closing_time:
+                        print(f"Debug: Time window inválido para nodo {location_idx}: [{opening_time}, {closing_time}]")
+                        # Usar ventana completa en caso de error
+                        opening_time = 0
+                        closing_time = horizon
+
+                    # Hacer time windows más permisivos
+                    margin = 60 * 60  # 1 hora de margen
+                    opening_time = max(0, opening_time - margin)
+                    closing_time = min(horizon, closing_time + margin)
+
+                    print(f"Debug: Time window para nodo {location_idx}: [{opening_time/3600:.2f}, {closing_time/3600:.2f}] horas")
+                    time_dimension.CumulVar(index).SetRange(opening_time, closing_time)
+
+            print("\nDebug: Configuración de tiempo completada exitosamente")
+
+        except Exception as e:
+            print(f"Error detallado en _add_time_dimension: {str(e)}")
+            import traceback
+            print("Stacktrace:")
+            print(traceback.format_exc())
+            raise
+
+    def _add_node_penalties(self, manager: pywrapcp.RoutingIndexManager, routing: pywrapcp.RoutingModel) -> None:
+        """Agrega penalties por no visitar nodos"""
+        try:
+            penalty_multiplier = self.preferences.get('penalty_multiplier', 1000)
+
+            for node in range(1, self.num_locations):  # Skip depot
+                location = self.locations[node]
+
+                # Calcular penalty basado en score y experiencia
+                score = location.get('score', 0)
+                experience_type = location.get('experience_type', 'general')
+                experience_weight = self.preferences.get('experience_weights', {}).get(experience_type, 1.0)
+
+                # Penalización inversa: lugares con mayor score tienen menor penalización
+                # para que el solver prefiera visitarlos
+                normalized_score = max(1, score) / 100.0  # Normalizar score a [0,1]
+                penalty = int(penalty_multiplier * (1 - normalized_score) * experience_weight)
+
+                node_index = manager.NodeToIndex(node)
+                routing.AddDisjunction([node_index], penalty)
+
+        except Exception as e:
+            print(f"Error en _add_node_penalties(): {str(e)}")
+            raise
+
+    def _time_to_seconds(self, time_str: str) -> int:
+        """Convierte string de tiempo HH:MM a segundos desde inicio del día"""
+        try:
+            hours, minutes = map(int, time_str.split(':'))
+            return (hours * 60 + minutes) * 60
+        except:
+            return 0  # Default a 0 si hay error
+
+    # Additional helper to expose stored handles (useful in tests)
+    @property
+    def transit_callback_index(self) -> Optional[int]:
+        return self._transit_callback_index

@@ -404,9 +404,10 @@ class OptimizationPayload(BaseModel):
             if field not in self.metadata:
                 raise ValueError(f'metadata debe incluir campo requerido: {field}')
 
-        # Validar UUID
-        if not validate_uuid(self.metadata['request_id']):
-            raise ValueError('metadata.request_id debe ser UUID válido')
+        # Validar request_id - puede ser UUID o string regular
+        # Nota: Adaptado para compatibilidad con la interfaz TypeScript que espera string
+        if not isinstance(self.metadata['request_id'], str) or not self.metadata['request_id'].strip():
+            raise ValueError('metadata.request_id debe ser un string válido')
 
         # Validar travelers_count
         if not isinstance(self.metadata['travelers_count'], int) or \
