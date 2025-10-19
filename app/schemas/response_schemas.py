@@ -1,154 +1,344 @@
-# app/schemas/response_schemas.py - RESPONSE FORMATTING CON PYDANTIC
+"""
+Esquemas de respuesta para la API de optimización.
 
-import json
+Este módulo contiene los esquemas Pydantic para las respuestas de la API,
+ayudando a validar y formatear correctamente las respuestas enviadas al cliente.
+"""
+
+from typing import Dict, List, Optional, Any
+from datetime import datetime
+import time
 from pydantic import BaseModel, Field
-from typing import List, Dict, Optional, Any
 
 
-class RoutePointModel(BaseModel):
-    """Punto en la ruta"""
-    sequence: int = Field(..., description="Orden en la ruta")
-    place_id: str = Field(..., description="ID del lugar")
+class TimeStats(BaseModel):
+    """Estadísticas de tiempo de la ruta optimizada"""
+    first_arrival: str = Field(..., description="Hora de llegada a la primera actividad (formato HH:MM)")
+    last_departure: str = Field(..., description="Hora de salida de la última actividad (formato HH:MM)")
+    total_duration_minutes: int = Field(..., description="Duración total del itinerario en minutos")
+    total_visit_time_minutes: int = Field(..., description="Tiempo total de visitas en minutos")
+    total_travel_time_minutes: int = Field(..., description="Tiempo total de viaje en minutos")
+    time_utilization: float = Field(..., description="Porcentaje de tiempo utilizado respecto al disponible")
+
+
+class BudgetStats(BaseModel):
+    """Estadísticas de presupuesto de la ruta optimizada"""
+    total_estimated_cost: float = Field(..., description="Costo total estimado")
+    budget_available: float = Field(..., description="Presupuesto total disponible")
+    budget_remaining: float = Field(..., description="Presupuesto restante")
+    budget_utilization: float = Field(..., description="Porcentaje del presupuesto utilizado")
+    currency: str = Field(default="MXN", description="Moneda utilizada")
+
+
+class QualityStats(BaseModel):
+    """Estadísticas de calidad de la ruta optimizada"""
+    average_score: float = Field(..., description="Promedio de score de los lugares seleccionados (0-100)")
+    average_rating: float = Field(default=0.0, description="Promedio de rating de los lugares seleccionados (0-5)")
+    categories_distribution: Dict[str, int] = Field(default={}, description="Distribución por categorías")
+
+
+class Summary(BaseModel):
+    """Resumen general de la ruta optimizada"""
+    activities_count: int = Field(..., description="Número de actividades en el itinerario")
+    time_stats: TimeStats
+    budget_stats: BudgetStats
+    quality_stats: QualityStats
+
+
+class OptimizationInfo(BaseModel):
+    """Información del proceso de optimización"""
+    solution_status: str = Field(..., description="Estado de la solución: optimal, feasible, infeasible")
+    objective_value: float = Field(..., description="Valor objetivo alcanzado por el optimizador")
+    solve_time_seconds: float = Field(..., description="Tiempo de resolución en segundos")
+    candidates_provided: int = Field(..., description="Número de candidatos proporcionados")
+    candidates_selected: int = Field(..., description="Número de candidatos seleccionados")
+    selection_ratio: float = Field(..., description="Ratio de selección (seleccionados/proporcionados)")
+    algorithm: str = Field(..., description="Algoritmo utilizado: ortools, greedy, etc.")
+
+
+class Metadata(BaseModel):
+    """Metadatos de la respuesta"""
+    generated_at: str = Field(..., description="Fecha y hora de generación de la respuesta")
+    processor: str = Field(default="RouteRite-Optimizer", description="Servicio que procesó la solicitud")
+    optimization_model: str = Field(default="VRP-TW", description="Modelo de optimización utilizado")
+
+
+class Location(BaseModel):
+    """Localización geográfica"""
+    lat: float = Field(..., description="Latitud")
+    lng: float = Field(..., description="Longitud")
+
+
+class OptimizedActivity(BaseModel):
+    """Actividad optimizada (lugar a visitar)"""
+    activity_id: str = Field(..., description="ID único de la actividad")
     name: str = Field(..., description="Nombre del lugar")
-    location: Dict[str, float] = Field(..., description="Coordenadas del lugar")
-    arrival_time: str = Field(default="", description="Hora de llegada")
-    departure_time: str = Field(default="", description="Hora de salida")
-    duration_minutes: int = Field(default=0, description="Duración de la visita")
-    cost: float = Field(default=0, description="Costo de la visita")
-    score: int = Field(default=0, description="Score del lugar")
+    place_id: str = Field(..., description="ID del lugar (ej: fsq_id)")
+    location: Location
+    arrival_time: str = Field(..., description="Hora de llegada (formato HH:MM)")
+    departure_time: str = Field(..., description="Hora de salida (formato HH:MM)")
+    duration_minutes: int = Field(..., description="Duración de la visita en minutos")
+    travel_from_previous_minutes: int = Field(..., description="Tiempo de viaje desde el lugar anterior en minutos")
+    distance_from_previous_meters: Optional[int] = Field(None, description="Distancia desde el lugar anterior en metros")
+    is_depot: bool = Field(default=False, description="Indica si es el punto de partida/llegada")
+    estimated_cost: float = Field(default=0, description="Costo estimado de la actividad")
+    score: int = Field(default=50, description="Score del lugar (0-100)")
+    position: int = Field(..., description="Posición en el itinerario (0-based)")
     experience_type: str = Field(default="general", description="Tipo de experiencia")
-    travel_from_previous: Optional[Dict[str, float]] = Field(default=None, description="Info de viaje desde el punto anterior")
 
 
-class MetricsModel(BaseModel):
-    """Métricas de la solución"""
-    places_visited: int = Field(default=0, description="Número de lugares visitados")
-    total_duration_minutes: int = Field(default=0, description="Duración total del itinerario")
-    total_travel_time_minutes: int = Field(default=0, description="Tiempo total de viaje")
-    total_visit_time_minutes: int = Field(default=0, description="Tiempo total de visitas")
-    total_cost: float = Field(default=0, description="Costo total")
-    total_score: int = Field(default=0, description="Score total")
-    average_score: float = Field(default=0, description="Score promedio")
-    total_distance_km: float = Field(default=0, description="Distancia total en km")
-    experience_diversity: Dict[str, int] = Field(default_factory=dict, description="Diversidad de experiencias")
+class OptimizationSuccessResponse(BaseModel):
+    """Respuesta exitosa del optimizador"""
+    success: bool = Field(True, description="Indica si la optimización fue exitosa")
+    request_id: str = Field(..., description="ID único de la solicitud")
+    itinerary_id: int = Field(..., description="ID del itinerario generado")
+    optimized_activities: List[OptimizedActivity] = Field(..., description="Actividades optimizadas")
+    summary: Summary = Field(..., description="Resumen del itinerario")
+    optimization_info: OptimizationInfo = Field(..., description="Información del proceso de optimización")
+    metadata: Metadata = Field(..., description="Metadatos de la respuesta")
 
 
-class MetadataModel(BaseModel):
-    """Metadata de la optimización"""
-    computation_time_ms: float = Field(default=0, description="Tiempo de cómputo en ms")
-    from_cache: bool = Field(default=False, description="Si viene del cache")
-    solver_status: str = Field(default="UNKNOWN", description="Estado del solver")
-    relaxations_applied: int = Field(default=0, description="Relajaciones aplicadas")
-    used_fallback: bool = Field(default=False, description="Si se usó fallback")
-    version: str = Field(default="1.0.0", description="Versión de la API")
+class OptimizationErrorResponse(BaseModel):
+    """Respuesta de error del optimizador"""
+    success: bool = Field(False, description="Indica que la optimización falló")
+    request_id: str = Field(..., description="ID único de la solicitud")
+    error: str = Field(..., description="Mensaje de error")
+    code: str = Field(..., description="Código de error")
+    details: Optional[Dict[str, Any]] = Field(None, description="Detalles adicionales del error")
+    metadata: Metadata = Field(..., description="Metadatos de la respuesta")
 
 
-class DiagnosisModel(BaseModel):
-    """Diagnóstico en caso de no solución"""
-    issues: List[str] = Field(default_factory=list, description="Problemas encontrados")
-    suggestions: List[str] = Field(default_factory=list, description="Sugerencias para resolver")
-    relaxation_options: List[str] = Field(default_factory=list, description="Opciones de relajación")
-
-
-class OptimizationResponseModel(BaseModel):
-    """Response completo de optimización"""
-    success: bool = Field(..., description="Si la optimización fue exitosa")
-    itinerary: Optional[List[RoutePointModel]] = Field(default=None, description="Itinerario optimizado")
-    metrics: Optional[MetricsModel] = Field(default=None, description="Métricas de la solución")
-    metadata: MetadataModel = Field(..., description="Metadata de la optimización")
-    diagnosis: Optional[DiagnosisModel] = Field(default=None, description="Diagnóstico en caso de fallo")
-    error: Optional[str] = Field(default=None, description="Mensaje de error")
-
-
-def _coerce_to_strings(items: Optional[List[Any]]) -> List[str]:
-    """Convierte una lista de items a una lista de strings legibles.
-    - Si el item ya es string, lo deja.
-    - Si es dict/list u otro tipo, lo serializa a JSON (sin forzar ASCII) para preservar caracteres.
-    - Si es None, devuelve lista vacía.
+def create_error_response(
+    request_id: str,
+    error_message: str,
+    error_code: str,
+    details: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
     """
-    if not items:
-        return []
-    out = []
-    for it in items:
-        if isinstance(it, str):
-            out.append(it)
-        else:
-            try:
-                out.append(json.dumps(it, ensure_ascii=False))
-            except Exception:
-                out.append(str(it))
-    return out
-
-
-def format_optimization_response(result: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Formatea resultado de optimización en response estandarizado usando Pydantic
+    Crea una respuesta de error formateada según el esquema esperado.
 
     Args:
-        result: Dict con resultado del OptimizerService
+        request_id: ID de la solicitud
+        error_message: Mensaje descriptivo del error
+        error_code: Código de error estandarizado
+        details: Detalles adicionales del error (opcional)
 
     Returns:
-        Dict con response formateado
+        Dict con la respuesta de error formateada
     """
-    
-    # Si hubo error en la optimización
-    if not result.get('success', False):
-        diagnosis_in = result.get('diagnosis', {}) if 'diagnosis' in result else None
-        response = OptimizationResponseModel(
-            success=False,
-            error=result.get('error', 'Unknown error'),
-            metadata=MetadataModel(
-                computation_time_ms=result.get('computation_time_ms', 0),
-                from_cache=False,
-                solver_status=result.get('status', 'FAILED')
-            ),
-            diagnosis=DiagnosisModel(
-                issues=_coerce_to_strings(diagnosis_in.get('issues') if diagnosis_in else []),
-                suggestions=_coerce_to_strings(diagnosis_in.get('suggestions') if diagnosis_in else []),
-                relaxation_options=_coerce_to_strings(diagnosis_in.get('relaxation_options') if diagnosis_in else [])
-            ) if diagnosis_in else None
+    return OptimizationErrorResponse(
+        success=False,
+        request_id=request_id,
+        error=error_message,
+        code=error_code,
+        details=details,
+        metadata=Metadata(
+            generated_at=datetime.now().isoformat(),
+            processor="RouteRite-Optimizer",
+            optimization_model="VRP-TW"
         )
-        return response.model_dump(exclude_none=True)
+    ).model_dump()
 
-    # Formatear itinerario
-    itinerary = []
-    for i, stop in enumerate(result.get('route', [])):
-        route_point = RoutePointModel(
-            sequence=i + 1,
-            place_id=stop.get('id', f'place_{i}'),
-            name=stop.get('name', 'Unknown'),
-            location={
-                'latitude': stop.get('latitude'),
-                'longitude': stop.get('longitude')
+
+def convert_solution_to_api_response(
+    solution: Dict[str, Any],
+    request_id: str,
+    itinerary_id: int,
+    original_candidates_count: int,
+    solve_time_seconds: float
+) -> Dict[str, Any]:
+    """
+    Convierte la solución interna del optimizador al formato de respuesta de la API.
+
+    Args:
+        solution: Solución generada por el optimizador
+        request_id: ID de la solicitud
+        itinerary_id: ID del itinerario generado
+        original_candidates_count: Número original de candidatos proporcionados
+        solve_time_seconds: Tiempo de resolución en segundos
+
+    Returns:
+        Dict con la respuesta formateada según el esquema OptimizationSuccessResponse
+    """
+    route = solution.get('route', [])
+    metrics = solution.get('metrics', {})
+    validation = solution.get('validation', {})
+    status = solution.get('status', 'invalid')
+    method = solution.get('metadata', {}).get('method', 'unknown')
+
+    # Extraer estadísticas de tiempo
+    total_duration_minutes = metrics.get('total_time', 0) // 60
+    visit_time_minutes = metrics.get('total_visit_time', 0) // 60
+    travel_time_minutes = metrics.get('total_travel_time', 0) // 60
+
+    # Determinar primera llegada y última salida
+    first_arrival = route[0]['arrival_time'] if route else "00:00"
+    last_departure = route[-1]['departure_time'] if len(route) > 1 else first_arrival
+
+    # Calcular utilización de tiempo
+    available_minutes = 0
+    if len(route) >= 2:
+        start_time = route[0]['departure_time']
+        end_time = route[-1]['arrival_time']
+        # Convertir a minutos
+        start_minutes = int(start_time.split(':')[0]) * 60 + int(start_time.split(':')[1])
+        end_minutes = int(end_time.split(':')[0]) * 60 + int(end_time.split(':')[1])
+        available_minutes = end_minutes - start_minutes
+
+    time_utilization = (visit_time_minutes + travel_time_minutes) / max(1, available_minutes)
+    time_utilization = min(1.0, time_utilization)  # Cap at 100%
+
+    # Calcular estadísticas de presupuesto
+    total_cost = metrics.get('total_cost', 0)
+    budget_available = solution.get('metadata', {}).get('preferences_used', {}).get('budget', float('inf'))
+    if budget_available == float('inf'):
+        budget_available = total_cost * 2  # Fallback para evitar divisiones por infinito
+
+    budget_remaining = budget_available - total_cost
+    budget_utilization = total_cost / max(1, budget_available)
+
+    # Calcular estadísticas de calidad
+    total_score = metrics.get('total_score', 0)
+    places_visited = metrics.get('places_visited', 0)
+    avg_score = total_score / max(1, places_visited)
+
+    # Contar distribución por tipo de experiencia
+    categories = {}
+    for stop in route:
+        if not stop.get('is_depot', True):
+            exp_type = stop.get('experience_type', 'general')
+            categories[exp_type] = categories.get(exp_type, 0) + 1
+
+    # Construir actividades optimizadas
+    optimized_activities = []
+    for i, stop in enumerate(route):
+        # Skip depot if it's not the first or last stop
+        if stop.get('is_depot', False) and i > 0 and i < len(route) - 1:
+            continue
+
+        activity = {
+            'activity_id': f"act_{i}",
+            'name': stop.get('name', ''),
+            'place_id': stop.get('place_id', str(stop.get('node', ''))),
+            'location': {
+                'lat': stop.get('latitude', 0),
+                'lng': stop.get('longitude', 0)
             },
-            arrival_time=stop.get('arrival_time', ''),
-            departure_time=stop.get('departure_time', ''),
-            duration_minutes=stop.get('duration_minutes', 0),
-            cost=stop.get('cost', 0),
-            score=stop.get('score', 0),
-            experience_type=stop.get('experience_type', 'general')
-        )
+            'arrival_time': stop.get('arrival_time', '00:00'),
+            'departure_time': stop.get('departure_time', '00:00'),
+            'duration_minutes': stop.get('time_at_location', 0),
+            'travel_from_previous_minutes': stop.get('travel_time_from_previous', 0),
+            'is_depot': stop.get('is_depot', False),
+            'estimated_cost': stop.get('cost', 0),
+            'score': stop.get('score', 0),
+            'position': i,
+            'experience_type': stop.get('experience_type', 'general')
+        }
+        optimized_activities.append(activity)
 
-        # Agregar travel info si existe
-        if 'travel_time' in stop:
-            route_point.travel_from_previous = {
-                'duration_minutes': stop.get('travel_time', 0),
-                'distance_km': stop.get('distance', 0)
+    # Construir respuesta completa
+    response = {
+        'success': True,
+        'request_id': request_id,
+        'itinerary_id': itinerary_id,
+        'optimized_activities': optimized_activities,
+        'summary': {
+            'activities_count': places_visited,
+            'time_stats': {
+                'first_arrival': first_arrival,
+                'last_departure': last_departure,
+                'total_duration_minutes': total_duration_minutes,
+                'total_visit_time_minutes': visit_time_minutes,
+                'total_travel_time_minutes': travel_time_minutes,
+                'time_utilization': round(time_utilization, 2)
+            },
+            'budget_stats': {
+                'total_estimated_cost': total_cost,
+                'budget_available': budget_available,
+                'budget_remaining': budget_remaining,
+                'budget_utilization': round(budget_utilization, 2),
+                'currency': 'MXN'
+            },
+            'quality_stats': {
+                'average_score': round(avg_score, 2),
+                'average_rating': 0.0,  # No tenemos ratings en el modelo actual
+                'categories_distribution': categories
             }
-        
-        itinerary.append(route_point)
+        },
+        'optimization_info': {
+            'solution_status': 'optimal' if status == 'success' else 'feasible' if status == 'fallback' else 'infeasible',
+            'objective_value': total_score,
+            'solve_time_seconds': solve_time_seconds,
+            'candidates_provided': original_candidates_count,
+            'candidates_selected': places_visited,
+            'selection_ratio': round(places_visited / max(1, original_candidates_count), 2),
+            'algorithm': method
+        },
+        'metadata': {
+            'generated_at': datetime.now().isoformat(),
+            'processor': 'RouteRite-Optimizer',
+            'optimization_model': 'VRP-TW'
+        }
+    }
 
-    # Respuesta exitosa
-    response = OptimizationResponseModel(
-        success=True,
-        itinerary=itinerary,
-        metrics=MetricsModel(**result.get('metrics', {})),
-        metadata=MetadataModel(
-            computation_time_ms=0,  # Se agregará después
-            from_cache=False,  # Se agregará después
-            solver_status=result.get('status', 'OPTIMAL'),
-            version='1.0.0'
+    return response
+
+
+def format_optimization_response(solution: Dict[str, Any], request_id: str = "", itinerary_id: int = 0) -> Dict[str, Any]:
+    """
+    Formatea la respuesta del optimizador según el esquema esperado por el cliente.
+
+    Esta función es la entrada principal para la conversión de formato y se utiliza
+    en varios endpoints. Garantiza compatibilidad con el código existente mientras
+    proporciona el nuevo formato esperado.
+
+    Args:
+        solution: Solución generada por el optimizador
+        request_id: ID de la solicitud (opcional)
+        itinerary_id: ID del itinerario (opcional)
+
+    Returns:
+        Dict con la respuesta formateada según el esquema esperado por el cliente
+    """
+    # Generar ID de solicitud si no se proporcionó
+    if not request_id:
+        request_id = f"req_{int(time.time())}"
+
+    # Usar ID de itinerario o generar uno
+    if not itinerary_id:
+        itinerary_id = int(time.time()) % 100000
+
+    # Determinar si la solución es válida
+    is_success = solution.get('status') == 'success' or solution.get('status') == 'fallback'
+
+    # Si la solución no es válida, devolver un formato de error
+    if not is_success:
+        error_message = "No se pudo generar un itinerario válido"
+        if solution.get('violations'):
+            error_message = "; ".join(solution.get('violations', []))
+
+        return create_error_response(
+            request_id=request_id,
+            error_message=error_message,
+            error_code="OPTIMIZATION_FAILED",
+            details={
+                "itinerary_id": itinerary_id,
+                "violations": solution.get('violations', []),
+                "warnings": solution.get('warnings', [])
+            }
         )
-    )
 
-    return response.model_dump(exclude_none=True)
+    # Obtener cantidad original de candidatos
+    original_candidates_count = solution.get('metadata', {}).get('num_locations_total', 0)
+
+    # Obtener tiempo de resolución o usar un valor por defecto
+    solve_time_seconds = solution.get('metadata', {}).get('solve_time_seconds', 1.0)
+
+    # Convertir la solución al formato esperado
+    return convert_solution_to_api_response(
+        solution=solution,
+        request_id=request_id,
+        itinerary_id=itinerary_id,
+        original_candidates_count=original_candidates_count,
+        solve_time_seconds=solve_time_seconds
+    )

@@ -214,7 +214,7 @@ class RoutingModelBuilder:
             routing.AddConstantDimension(
                 1,  # increment by 1 for each location visited
                 self.num_locations,  # maximum value
-                1,  # start cumul to zero (int required by pywrapcp C API)
+                True,  # fix_start_cumul_to_zero debe ser un booleano
                 dimension_name)
 
             visit_dimension = routing.GetDimensionOrDie(dimension_name)
