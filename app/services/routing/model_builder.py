@@ -273,10 +273,25 @@ class RoutingModelBuilder:
             print("\nDebug: Registrando time callback...")
             time_callback_index = routing.RegisterTransitCallback(time_callback)
 
-            # Configuración más permisiva de tiempo
+            # Configurar el horizonte de tiempo basado en la ventana de tiempo global
             print("\nDebug: Configurando dimensión de tiempo...")
-            horizon = 24 * 60 * 60  # 24 horas en segundos
-            slack_max = 2 * 60 * 60  # 2 horas de slack
+
+            # Obtener la ventana de tiempo global de las preferencias
+            start_time_str = self.preferences.get('start_time', '09:00')
+            end_time_str = self.preferences.get('end_time', '18:00')
+
+            # Convertir a segundos desde medianoche
+            start_time_seconds = self._time_to_seconds(start_time_str)
+            end_time_seconds = self._time_to_seconds(end_time_str)
+
+            # Calcular la duración máxima de la jornada en segundos
+            day_duration = end_time_seconds - start_time_seconds
+            if day_duration <= 0:  # Si end_time es antes que start_time, asumir día siguiente
+                day_duration = 24 * 60 * 60 + end_time_seconds - start_time_seconds
+
+            # Configurar horizonte basado en la duración del día con un pequeño margen
+            horizon = day_duration + (30 * 60)  # Duración del día + 30 minutos de margen
+            slack_max = min(2 * 60 * 60, horizon // 4)  # 2 horas de slack o 1/4 del horizonte, lo que sea menor
 
             # Validar que tenemos tiempos razonables
             total_service_time = sum(
@@ -290,19 +305,21 @@ class RoutingModelBuilder:
             )
             print(f"Debug: Tiempo máximo de viaje: {max_travel_time/3600:.2f} horas")
 
-            # Asegurarse que el horizonte sea suficiente
-            min_horizon_needed = total_service_time + (max_travel_time * self.num_locations)
-            horizon = max(horizon, min_horizon_needed * 1.5)  # Añadir 50% extra
+            # Verificar si el horizonte es suficiente
+            if total_service_time > horizon * 0.7:
+                print(f"⚠️ Advertencia: El tiempo total de servicio ({total_service_time/3600:.2f}h) es mayor al 70% del horizonte ({horizon/3600:.2f}h)")
+                print("⚠️ Es posible que no se puedan visitar todos los lugares deseados en la ventana de tiempo disponible.")
+
             # Asegurar que horizon y slack_max sean enteros (OR-Tools espera int64)
             horizon = int(horizon)
             slack_max = int(slack_max)
 
-            print(f"Debug: Horizonte de tiempo ajustado a {horizon/3600:.2f} horas")
+            print(f"Debug: Horizonte de tiempo ajustado a {horizon/3600:.2f} horas (de {start_time_str} a {end_time_str})")
 
             # Añadir la dimensión con configuración más permisiva
             routing.AddDimension(
                 time_callback_index,
-                slack_max,  # slack máximo (2 horas)
+                slack_max,  # slack máximo
                 horizon,    # horizonte de tiempo ajustado
                 True,      # fix_start_cumul_to_zero debe ser un booleano
                 'Time'

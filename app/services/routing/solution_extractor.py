@@ -612,12 +612,21 @@ class SolutionExtractor:
         first_departure = route[0]['departure_time']
         last_arrival = route[-1]['arrival_time']
 
+        # Detectar si el horario cruza a un nuevo día
+        last_arrival_hours = int(last_arrival.split(':')[0])
+        first_departure_hours = int(first_departure.split(':')[0])
+        end_time_hours = int(end_time.split(':')[0])
+
+        # Si el horario de llegada es de madrugada (0-8) y el horario de fin es de tarde/noche (16-23)
+        # entonces hemos cruzado a un nuevo día
+        next_day_arrival = last_arrival_hours < 12 and end_time_hours > 12 and last_arrival_hours < end_time_hours
+
         # Validar inicio
         if self._compare_times(first_departure, start_time) < 0:
             return False, f"Inicio de ruta {first_departure} antes de tiempo permitido {start_time}"
 
         # Validar fin
-        if self._compare_times(last_arrival, end_time) > 0:
+        if next_day_arrival or self._compare_times(last_arrival, end_time) > 0:
             return False, f"Fin de ruta {last_arrival} después de tiempo permitido {end_time}"
 
         return True, None
@@ -717,4 +726,3 @@ class SolutionExtractor:
             return 1
         else:
             return 0
-
