@@ -316,22 +316,26 @@ class SolutionExtractor:
                 - total_cost: Costo total en MXN
                 - total_travel_time: Tiempo total de viaje (minutos)
                 - total_visit_time: Tiempo total en lugares (minutos)
+                - total_activity_time: Tiempo total en lugares (minutos) - Alias
                 - total_time: Tiempo total de la ruta (minutos)
                 - places_visited: Número de lugares visitados (sin depot)
                 - places_dropped: Número de lugares no visitados
                 - route_distance: Distancia total (si disponible)
                 - efficiency: Ratio score/costo
+                - average_score: Score promedio por lugar visitado
         """
         metrics = {
             'total_score': 0,
             'total_cost': 0,
             'total_travel_time': 0,
             'total_visit_time': 0,
+            'total_activity_time': 0,  # Alias para total_visit_time
             'total_time': 0,
             'places_visited': 0,
             'places_dropped': 0,
             'route_distance': 0,
-            'efficiency': 0
+            'efficiency': 0,
+            'average_score': 0  # Agregar average_score
         }
 
         try:
@@ -351,9 +355,14 @@ class SolutionExtractor:
 
             # Tiempo total
             metrics['total_time'] = metrics['total_travel_time'] + metrics['total_visit_time']
+            metrics['total_activity_time'] = metrics['total_visit_time']  # Alias
 
             # Lugares no visitados
             metrics['places_dropped'] = total_available - metrics['places_visited']
+
+            # Score promedio
+            if metrics['places_visited'] > 0:
+                metrics['average_score'] = round(metrics['total_score'] / metrics['places_visited'], 2)
 
             # Eficiencia (score por unidad de costo)
             if metrics['total_cost'] > 0:
@@ -361,7 +370,8 @@ class SolutionExtractor:
 
             if self.debug:
                 print(f"[DEBUG] Métricas calculadas: {metrics['places_visited']} lugares, "
-                      f"score={metrics['total_score']}, costo=${metrics['total_cost']}")
+                      f"score={metrics['total_score']}, costo=${metrics['total_cost']}, "
+                      f"promedio={metrics['average_score']}")
 
             return metrics
 

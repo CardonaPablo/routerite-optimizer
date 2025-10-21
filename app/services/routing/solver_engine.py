@@ -75,7 +75,7 @@ class RoutingSolverEngine:
 
         # Configuración por defecto
         self.base_penalty_multiplier = int(preferences.get('penalty_multiplier', 5000))
-        self.time_limit_seconds = int(preferences.get('time_limit_seconds', 30))
+        self.time_limit_seconds = int(preferences.get('time_limit_seconds', 5))  # Reducido de 30 a 5 segundos
         self.debug = preferences.get('debug', False)
 
         # Almacenar referencias a dimensiones creadas
@@ -183,10 +183,12 @@ class RoutingSolverEngine:
 
     def _add_penalties_corrected(self):
         """
-        Agregar penalizaciones basadas en score y tipo de experiencia
+        Agregar penalizaciones basadas en score y tipo de experiencia.
+        Las penalizaciones deben ser ALTAS para que el solver PREFIERA visitar lugares.
         """
         try:
-            penalty_multiplier = self.preferences.get('penalty_multiplier', 1000)
+            # Penalización base alta para lugares no visitados
+            penalty_multiplier = self.preferences.get('penalty_multiplier', 100000)
             experience_weights = self.preferences.get('experience_weights', {})
 
             for node in range(1, self.num_locations):  # Skip depot
@@ -194,8 +196,10 @@ class RoutingSolverEngine:
                 score = location.get('score', 0)
                 experience_type = location.get('experience_type', 'general')
 
-                # Calcular penalización base por score
-                base_penalty = score * penalty_multiplier
+                # INVERTIR LÓGICA: Mayor score = Mayor penalización por NO visitar
+                # Esto incentiva al solver a visitar lugares de alto score
+                normalized_score = max(1, score) / 100.0  # [0.01, 1.0]
+                base_penalty = int(penalty_multiplier * normalized_score)
 
                 # Aplicar peso por tipo de experiencia
                 weight = experience_weights.get(experience_type, 1.0)
@@ -207,8 +211,9 @@ class RoutingSolverEngine:
                     final_penalty
                 )
 
-                if self.debug:
-                    print(f"[DEBUG] Nodo {node}: score={score}, type={experience_type}, penalty={final_penalty}")
+                # Eliminar log repetitivo
+                # if self.debug:
+                #     print(f"[DEBUG] Nodo {node}: score={score}, penalty={final_penalty}")
 
         except Exception as e:
             if self.debug:
@@ -259,8 +264,8 @@ class RoutingSolverEngine:
 
                     time_dimension.CumulVar(index).SetRange(opening_time, closing_time)
 
-                    if self.debug:
-                        print(f"[DEBUG] Time window para nodo {location_idx}: [{opening_time}, {closing_time}]")
+                    # if self.debug:
+                       # print(f"[DEBUG] Time window para nodo {location_idx}: [{opening_time}, {closing_time}]")
 
         except Exception as e:
             if self.debug:
@@ -413,8 +418,9 @@ class RoutingSolverEngine:
             if to_node > 0 and to_node < len(self.locations):
                 location = self.locations[to_node]
                 cost = int(location.get('cost', 0))
-                if self.debug and cost > 0:
-                    print(f"[DEBUG] Cost callback para location {to_node}: {cost}")
+                # Eliminar log repetitivo que se ejecuta miles de veces
+                # if self.debug and cost > 0:
+                #     print(f"[DEBUG] Cost callback para location {to_node}: {cost}")
                 return cost
 
             return 0

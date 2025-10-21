@@ -245,7 +245,7 @@ class RoutingModelBuilder:
                 if (from_node >= len(self.time_matrix) or
                     to_node >= len(self.time_matrix) or
                     from_node < 0 or to_node < 0):
-                    print(f"Debug: Índices inválidos en time_callback: from={from_node}, to={to_node}")
+                    # print(f"Debug: Índices inválidos en time_callback: from={from_node}, to={to_node}")
                     return 0
 
                 # Obtener tiempo base de viaje
@@ -348,7 +348,7 @@ class RoutingModelBuilder:
                     opening_time = max(0, opening_time - margin)
                     closing_time = min(horizon, closing_time + margin)
 
-                    print(f"Debug: Time window para nodo {location_idx}: [{opening_time/3600:.2f}, {closing_time/3600:.2f}] horas")
+                    # print(f"Debug: Time window para nodo {location_idx}: [{opening_time/3600:.2f}, {closing_time/3600:.2f}] horas")
                     time_dimension.CumulVar(index).SetRange(opening_time, closing_time)
 
             print("\nDebug: Configuración de tiempo completada exitosamente")

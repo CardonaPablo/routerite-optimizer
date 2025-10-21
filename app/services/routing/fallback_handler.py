@@ -232,7 +232,7 @@ class FallbackHandler:
         max_time = self._time_string_to_seconds(
             self.preferences.get('end_time', '18:00')
         )
-        budget_limit = self.preferences.get('budget', float('inf'))
+        budget_limit = self.preferences.get('budget_total', float('inf'))
 
         # Candidatos ordenados por score (excluir depot)
         candidates = [
@@ -279,7 +279,7 @@ class FallbackHandler:
         # Regresar al depot
         if len(route) > 1:
             last_node = route[-1]
-            if self.time_matrix and last_node < len(self.time_matrix):
+            if self.time_matrix and last_node < len(self.time_matrix) and self.depot < len(self.time_matrix[last_node]):
                 travel_time = self.time_matrix[last_node][self.depot]
                 current_time += travel_time
 
@@ -339,7 +339,7 @@ class FallbackHandler:
 
     def _check_budget_too_low(self) -> Tuple[bool, Dict[str, Any]]:
         """Verifica si el presupuesto es insuficiente."""
-        budget = self.preferences.get('budget', float('inf'))
+        budget = self.preferences.get('budget_total', float('inf'))
 
         # Calcular costo de los lugares más baratos
         costs = sorted([

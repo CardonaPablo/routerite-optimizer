@@ -10,7 +10,6 @@ from app.schemas.response_schemas import format_optimization_response
 from app.utils.cache import get_cached_solution, cache_solution
 from app.utils.rate_limiter import check_rate_limit
 from app.utils.decorators import require_json, handle_errors
-from app.schemas.compatibility_schemas import transform_external_to_internal
 
 optimization_bp = Blueprint('optimization', __name__)
 
@@ -368,7 +367,7 @@ def optimize_external_format():
         current_app.logger.info('No cache found, executing optimization...')
 
         optimizer = get_optimizer_service()
-        result = optimizer.optimize_itinerary(validated_data)
+        result = optimizer.optimize_itinerary(locations=validated_data['candidates'], preferences=validated_data['preferences'])
 
         # 8. Formatear respuesta
         response = format_optimization_response(result)

@@ -69,22 +69,54 @@ class Location(BaseModel):
     lng: float = Field(..., description="Longitud")
 
 
-class OptimizedActivity(BaseModel):
-    """Actividad optimizada (lugar a visitar)"""
-    activity_id: str = Field(..., description="ID único de la actividad")
+class PlaceCategory(BaseModel):
+    """Categoría del lugar"""
+    id: str = Field(..., description="ID de la categoría")
+    name: str = Field(..., description="Nombre de la categoría")
+
+
+class PlaceHours(BaseModel):
+    """Horarios del lugar"""
+    display: str = Field(..., description="Horario para mostrar")
+    is_open: bool = Field(..., description="Si el lugar está abierto")
+
+
+class Place(BaseModel):
+    """Información del lugar"""
+    fsq_place_id: str = Field(..., description="ID del lugar de Foursquare")
     name: str = Field(..., description="Nombre del lugar")
-    place_id: str = Field(..., description="ID del lugar (ej: fsq_id)")
     location: Location
-    arrival_time: str = Field(..., description="Hora de llegada (formato HH:MM)")
-    departure_time: str = Field(..., description="Hora de salida (formato HH:MM)")
-    duration_minutes: int = Field(..., description="Duración de la visita en minutos")
-    travel_from_previous_minutes: int = Field(..., description="Tiempo de viaje desde el lugar anterior en minutos")
-    distance_from_previous_meters: Optional[int] = Field(None, description="Distancia desde el lugar anterior en metros")
-    is_depot: bool = Field(default=False, description="Indica si es el punto de partida/llegada")
-    estimated_cost: float = Field(default=0, description="Costo estimado de la actividad")
-    score: int = Field(default=50, description="Score del lugar (0-100)")
-    position: int = Field(..., description="Posición en el itinerario (0-based)")
-    experience_type: str = Field(default="general", description="Tipo de experiencia")
+    category: PlaceCategory
+    rating: Optional[float] = Field(None, description="Rating del lugar (0-5)")
+    price_level: int = Field(default=1, description="Nivel de precio (1-4)")
+    photos: List[str] = Field(default=[], description="URLs de fotos")
+    description: str = Field(default="", description="Descripción del lugar")
+    hours: Optional[PlaceHours] = Field(None, description="Horarios del lugar")
+
+
+class Timing(BaseModel):
+    """Información de timing de la actividad"""
+    arrival_time: str = Field(..., description="Hora de llegada (HH:MM)")
+    departure_time: str = Field(..., description="Hora de salida (HH:MM)")
+    visit_duration_minutes: int = Field(..., description="Duración de la visita en minutos")
+    travel_time_from_previous: int = Field(..., description="Tiempo de viaje desde la actividad anterior en minutos")
+    travel_distance_from_previous: int = Field(..., description="Distancia de viaje desde la actividad anterior en metros")
+
+
+class Cost(BaseModel):
+    """Información de costo de la actividad"""
+    estimated: float = Field(..., description="Costo estimado")
+    currency: str = Field(default="MXN", description="Moneda")
+
+
+class OptimizedActivity(BaseModel):
+    """Actividad optimizada según la interface TypeScript"""
+    sequence: int = Field(..., description="Número de secuencia en el itinerario")
+    place: Place
+    timing: Timing
+    cost: Cost
+    score: float = Field(..., description="Score del lugar (0-100)")
+    notes: List[str] = Field(default=[], description="Notas adicionales")
 
 
 class OptimizationSuccessResponse(BaseModel):
@@ -217,22 +249,40 @@ def convert_solution_to_api_response(
             continue
 
         activity = {
-            'activity_id': f"act_{i}",
-            'name': stop.get('name', ''),
-            'place_id': stop.get('place_id', str(stop.get('node', ''))),
-            'location': {
-                'lat': stop.get('latitude', 0),
-                'lng': stop.get('longitude', 0)
+            'sequence': i,
+            'place': {
+                'fsq_place_id': stop.get('place_id', str(stop.get('node', ''))),
+                'name': stop.get('name', ''),
+                'location': {
+                    'lat': stop.get('latitude', 0),
+                    'lng': stop.get('longitude', 0)
+                },
+                'category': {
+                    'id': stop.get('category_id', ''),
+                    'name': stop.get('category_name', '')
+                },
+                'rating': stop.get('rating', 0),
+                'price_level': stop.get('price_level', 1),
+                'photos': stop.get('photos', []),
+                'description': stop.get('description', ''),
+                'hours': {
+                    'display': stop.get('hours_display', ''),
+                    'is_open': stop.get('is_open', False)
+                }
             },
-            'arrival_time': stop.get('arrival_time', '00:00'),
-            'departure_time': stop.get('departure_time', '00:00'),
-            'duration_minutes': stop.get('time_at_location', 0),
-            'travel_from_previous_minutes': stop.get('travel_time_from_previous', 0),
-            'is_depot': stop.get('is_depot', False),
-            'estimated_cost': stop.get('cost', 0),
+            'timing': {
+                'arrival_time': stop.get('arrival_time', '00:00'),
+                'departure_time': stop.get('departure_time', '00:00'),
+                'visit_duration_minutes': stop.get('time_at_location', 0),
+                'travel_time_from_previous': stop.get('travel_time_from_previous', 0),
+                'travel_distance_from_previous': stop.get('distance_from_previous', 0)
+            },
+            'cost': {
+                'estimated': stop.get('cost', 0),
+                'currency': 'MXN'
+            },
             'score': stop.get('score', 0),
-            'position': i,
-            'experience_type': stop.get('experience_type', 'general')
+            'notes': stop.get('notes', [])
         }
         optimized_activities.append(activity)
 
