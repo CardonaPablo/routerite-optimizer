@@ -27,11 +27,29 @@ class CandidateModel(BaseModel):
     @field_validator('closing_time')
     @classmethod
     def validate_closing_after_opening(cls, v: str, info) -> str:
-        """Validar que closing_time > opening_time"""
+        """
+        Validar horarios de apertura/cierre.
+        Permite casos especiales:
+        - Lugares 24 horas (opening_time = "00:00", closing_time = "23:59")
+        - Lugares que cierran después de medianoche (closing_time < opening_time)
+        """
         if 'opening_time' in info.data:
             opening = info.data['opening_time']
-            if v <= opening:
-                raise ValueError('closing_time must be after opening_time')
+
+            # Caso especial 1: Lugar 24 horas
+            if opening == "00:00" and v == "23:59":
+                return v
+
+            # Caso especial 2: Cierra después de medianoche (ej: abre 22:00, cierra 02:00)
+            # En este caso closing_time < opening_time es válido
+            # No validar en este caso, dejar pasar
+
+            # Caso normal: closing_time debe ser mayor que opening_time
+            # Solo validar estrictamente si no es ninguno de los casos especiales
+            if v == opening and not (opening == "00:00" and v == "23:59"):
+                # Si son iguales y no es el caso 24h, rechazar
+                raise ValueError('closing_time cannot be equal to opening_time (except for 24h places)')
+
         return v
 
 
@@ -39,8 +57,8 @@ class PreferencesModel(BaseModel):
     """Modelo para preferencias del viaje"""
     start_time: str = Field(default="08:00", pattern=r'^([01]\d|2[0-3]):([0-5]\d)$', description="Hora inicio HH:MM")
     end_time: str = Field(default="20:00", pattern=r'^([01]\d|2[0-3]):([0-5]\d)$', description="Hora fin HH:MM")
-    max_places: int = Field(default=6, ge=1, le=20, description="Número máximo de lugares a visitar")
-    min_places: int = Field(default=1, ge=0, le=20, description="Número mínimo de lugares a visitar")
+    max_visits: int = Field(default=6, ge=1, le=20, description="Número máximo de lugares a visitar")
+    min_visits: int = Field(default=1, ge=0, le=20, description="Número mínimo de lugares a visitar")
     budget_total: float = Field(default=float('inf'), ge=0, description="Presupuesto total")
     experience_weights: Optional[Dict[str, float]] = Field(default={}, description="Pesos por tipo de experiencia")
 
@@ -54,14 +72,14 @@ class PreferencesModel(BaseModel):
                 raise ValueError('end_time must be after start_time')
         return v
 
-    @field_validator('min_places')
+    @field_validator('min_visits')
     @classmethod
-    def validate_min_places(cls, v: int, info) -> int:
-        """Validar que min_places <= max_places"""
-        if 'max_places' in info.data:
-            max_places = info.data['max_places']
-            if v > max_places:
-                raise ValueError(f'min_places ({v}) must be <= max_places ({max_places})')
+    def validate_min_visits(cls, v: int, info) -> int:
+        """Validar que min_visits <= max_visits"""
+        if 'max_visits' in info.data:
+            max_visits = info.data['max_visits']
+            if v > max_visits:
+                raise ValueError(f'min_visits ({v}) must be <= max_visits ({max_visits})')
         return v
 
     @field_validator('experience_weights')
@@ -94,10 +112,10 @@ class OptimizationRequestModel(BaseModel):
     def validate_enough_candidates(cls, v: List[CandidateModel], info) -> List[CandidateModel]:
         """Validar que hay suficientes candidatos"""
         if 'preferences' in info.data and info.data['preferences']:
-            max_places = info.data['preferences'].max_places
-            if len(v) < max_places:
+            max_visits = info.data['preferences'].max_visits
+            if len(v) < max_visits:
                 raise ValueError(
-                    f'Number of candidates ({len(v)}) must be >= max_places ({max_places})'
+                    f'Number of candidates ({len(v)}) must be >= max_visits ({max_visits})'
                 )
         return v
 

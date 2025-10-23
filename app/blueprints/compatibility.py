@@ -204,6 +204,7 @@ def transform_external_to_internal(external_payload: Dict[str, Any]) -> Dict[str
 
     # Transformar candidate_places a candidates
     candidates = []
+    print("Candidate places: ",  candidate_places)
     for place in candidate_places:
         location = place.get('location', {})
         candidate = {

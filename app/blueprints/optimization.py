@@ -456,6 +456,141 @@ def validate_request():
 
 # ===== Helper Functions =====
 
+def _normalize_time_format(time_str):
+    """
+    Normaliza diferentes formatos de hora a HH:MM
+
+    Args:
+        time_str: String con hora en formato variable
+
+    Returns:
+        str: Hora en formato HH:MM o None si no se puede parsear
+    """
+    import re
+
+    if not time_str or not isinstance(time_str, str):
+        return None
+
+    time_str = time_str.strip()
+
+    # Caso 1: Formato HHMM (ej: "0100", "1430")
+    if re.match(r'^\d{4}$', time_str):
+        hours = time_str[:2]
+        minutes = time_str[2:]
+        return f"{hours}:{minutes}"
+
+    # Caso 2: Formato +HHMM (siguiente día, ej: "+0100")
+    if re.match(r'^\+\d{4}$', time_str):
+        hours = time_str[1:3]
+        minutes = time_str[3:]
+        return f"{hours}:{minutes}"
+
+    # Caso 3: Ya está en formato HH:MM
+    if re.match(r'^([01]?\d|2[0-3]):([0-5]\d)$', time_str):
+        # Asegurar formato de 2 dígitos
+        parts = time_str.split(':')
+        return f"{parts[0].zfill(2)}:{parts[1]}"
+
+    # Caso 4: Formato con AM/PM (ej: "11:00 AM", "8:00 PM")
+    am_pm_match = re.match(r'^(\d{1,2}):(\d{2})\s*(AM|PM)$', time_str, re.IGNORECASE)
+    if am_pm_match:
+        hours = int(am_pm_match.group(1))
+        minutes = am_pm_match.group(2)
+        period = am_pm_match.group(3).upper()
+
+        # Convertir a formato 24 horas
+        if period == 'PM' and hours != 12:
+            hours += 12
+        elif period == 'AM' and hours == 12:
+            hours = 0
+
+        return f"{hours:02d}:{minutes}"
+
+    # Caso 5: Palabras especiales
+    time_lower = time_str.lower()
+    if 'midnight' in time_lower:
+        return "00:00"
+    if 'noon' in time_lower:
+        return "12:00"
+
+    return None
+
+
+def _parse_hours_from_display(display_str):
+    """
+    Parsea el campo 'display' de Foursquare para extraer horas de apertura/cierre
+
+    Args:
+        display_str: String con formato de display de Foursquare
+
+    Returns:
+        tuple: (opening_time, closing_time, is_24h) en formato HH:MM + flag 24h
+    """
+    import re
+
+    if not display_str or not isinstance(display_str, str):
+        return None, None, False
+
+    display_lower = display_str.lower()
+
+    # Caso 1: "24 Hours" o "24 hrs"
+    if '24 hour' in display_lower or '24 hr' in display_lower:
+        return "00:00", "23:59", True
+
+    # Caso 2: Buscar rangos de hora (ej: "11:00 AM–8:00 PM")
+    # Pattern para capturar horarios con AM/PM
+    pattern = r'(\d{1,2}):(\d{2})\s*(AM|PM)\s*[–-]\s*(\d{1,2}):(\d{2})\s*(AM|PM)'
+    match = re.search(pattern, display_str, re.IGNORECASE)
+
+    if match:
+        # Hora de apertura
+        open_hour = int(match.group(1))
+        open_min = match.group(2)
+        open_period = match.group(3).upper()
+
+        if open_period == 'PM' and open_hour != 12:
+            open_hour += 12
+        elif open_period == 'AM' and open_hour == 12:
+            open_hour = 0
+
+        opening = f"{open_hour:02d}:{open_min}"
+
+        # Hora de cierre
+        close_hour = int(match.group(4))
+        close_min = match.group(5)
+        close_period = match.group(6).upper()
+
+        if close_period == 'PM' and close_hour != 12:
+            close_hour += 12
+        elif close_period == 'AM' and close_hour == 12:
+            close_hour = 0
+
+        closing = f"{close_hour:02d}:{close_min}"
+
+        return opening, closing, False
+
+    # Caso 3: Pattern con "Midnight" como hora de cierre
+    pattern_midnight = r'(\d{1,2}):(\d{2})\s*(AM|PM)\s*[–-]\s*Midnight'
+    match_midnight = re.search(pattern_midnight, display_str, re.IGNORECASE)
+
+    if match_midnight:
+        open_hour = int(match_midnight.group(1))
+        open_min = match_midnight.group(2)
+        open_period = match_midnight.group(3).upper()
+
+        if open_period == 'PM' and open_hour != 12:
+            open_hour += 12
+        elif open_period == 'AM' and open_hour == 12:
+            open_hour = 0
+
+        opening = f"{open_hour:02d}:{open_min}"
+        closing = "23:59"  # Usar 23:59 en lugar de 00:00 para evitar validación de closing<=opening
+
+        return opening, closing, False
+
+    return None, None, False
+
+
 def _generate_cache_key(data):
     """
     Genera una cache key única basada en los parámetros
@@ -505,9 +640,8 @@ def _convert_external_to_internal_format(external_data):
     preferences = {
         'start_time': itinerary.get('time_window', {}).get('start', '').split(':')[0:2] and ':'.join(itinerary.get('time_window', {}).get('start', '').split(':')[0:2]),
         'end_time': itinerary.get('time_window', {}).get('end', '').split(':')[0:2] and ':'.join(itinerary.get('time_window', {}).get('end', '').split(':')[0:2]),
-        # 'max_places': itinerary.get('constraints', {}).get('activities', {}).get('max', 5),
-        'max_places': 10,
-        'min_places': itinerary.get('constraints', {}).get('activities', {}).get('target', 3),
+        'max_visits': itinerary.get('constraints', {}).get('activities', {}).get('max', 5),
+        'min_visits': itinerary.get('constraints', {}).get('activities', {}).get('min', 3),
         'max_travel_time': itinerary.get('constraints', {}).get('travel', {}).get('max_travel_time_between', 30),
         'budget_total': itinerary.get('budget', {}).get('total', 0),
         'budget_per_place': itinerary.get('budget', {}).get('max_per_activity', 0),
@@ -531,11 +665,59 @@ def _convert_external_to_internal_format(external_data):
             'rating': place.get('rating', 0)
         }
 
-        # Añadir horarios si están disponibles
+        # Añadir horarios con normalización robusta
         hours = place.get('hours', {})
-        if hours.get('is_open') and 'opening_time' in hours:
-            candidate['opening_time'] = hours.get('opening_time')
-            candidate['closing_time'] = hours.get('closing_time')
+        opening_time = None
+        closing_time = None
+        is_24h = False
+
+        # Estrategia 1: Intentar normalizar opening_time/closing_time si existen
+        if hours.get('opening_time'):
+            opening_time = _normalize_time_format(hours.get('opening_time'))
+
+        if hours.get('closing_time'):
+            closing_raw = hours.get('closing_time')
+            # Detectar si es formato +HHMM (siguiente día)
+            if isinstance(closing_raw, str) and closing_raw.startswith('+'):
+                closing_time = _normalize_time_format(closing_raw)
+                # Si opening y closing son iguales después de normalizar, es 24h
+                if opening_time and closing_time == opening_time:
+                    is_24h = True
+            else:
+                closing_time = _normalize_time_format(closing_raw)
+
+        # Estrategia 2: Si no funcionó, intentar parsear el campo display
+        if not opening_time or not closing_time:
+            display_str = hours.get('display', '')
+            parsed_opening, parsed_closing, parsed_is_24h = _parse_hours_from_display(display_str)
+
+            if not opening_time and parsed_opening:
+                opening_time = parsed_opening
+            if not closing_time and parsed_closing:
+                closing_time = parsed_closing
+            if parsed_is_24h:
+                is_24h = True
+
+        # Estrategia 3: Si aún no hay horarios válidos, usar defaults (08:00 - 20:00)
+        if not opening_time:
+            opening_time = "08:00"
+        if not closing_time:
+            closing_time = "20:00"
+
+        # Caso especial: Si es 24 horas, ajustar para que sea válido
+        if is_24h or (opening_time == closing_time and hours.get('display', '').lower().find('24 hour') != -1):
+            opening_time = "00:00"
+            closing_time = "23:59"
+
+        # Caso especial: Si closing < opening, es un lugar que cierra después de medianoche
+        # Ajustar closing_time para que sea válido (23:59 como máximo del día)
+        if closing_time <= opening_time and not is_24h:
+            # Esto indica que cruza medianoche, mantener como está pero marcar
+            # El solver debería manejar esto correctamente
+            pass
+
+        candidate['opening_time'] = opening_time
+        candidate['closing_time'] = closing_time
 
         transformed_candidates.append(candidate)
 

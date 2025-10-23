@@ -75,7 +75,16 @@ class RoutingSolverEngine:
 
         # Configuración por defecto
         self.base_penalty_multiplier = int(preferences.get('penalty_multiplier', 5000))
-        self.time_limit_seconds = int(preferences.get('time_limit_seconds', 5))  # Reducido de 30 a 5 segundos
+
+        # Tiempo límite dinámico según número de lugares
+        if self.num_locations > 15:
+            default_time = 60  # 1 minuto para problemas grandes
+        elif self.num_locations > 5:
+            default_time = 30
+        else:
+            default_time = 15
+
+        self.time_limit_seconds = int(preferences.get('time_limit_seconds', default_time))
         self.debug = preferences.get('debug', False)
 
         # Almacenar referencias a dimensiones creadas
@@ -185,11 +194,32 @@ class RoutingSolverEngine:
         """
         Agregar penalizaciones basadas en score y tipo de experiencia.
         Las penalizaciones deben ser ALTAS para que el solver PREFIERA visitar lugares.
+        Ajustadas dinámicamente según número de lugares para evitar infactibilidad.
         """
         try:
-            # Penalización base alta para lugares no visitados
-            penalty_multiplier = self.preferences.get('penalty_multiplier', 100000)
+            # Penalizaciones dinámicas: reducir para problemas más grandes
+            # Esto permite más flexibilidad al solver para encontrar soluciones
+            base_penalty = 10000
+
+            # Escalar penalizaciones inversamente al número de lugares
+            # Más lugares = penalizaciones menores para dar más opciones al solver
+            if self.num_locations > 20:
+                penalty_scale = 0.3  # Reducir significativamente para problemas muy grandes
+            elif self.num_locations > 15:
+                penalty_scale = 0.5  # Reducir moderadamente
+            elif self.num_locations > 10:
+                penalty_scale = 0.7
+            else:
+                penalty_scale = 1.0  # Penalizaciones completas para problemas pequeños
+
+            penalty_multiplier = self.preferences.get(
+                'penalty_multiplier',
+                int(base_penalty * penalty_scale)
+            )
             experience_weights = self.preferences.get('experience_weights', {})
+
+            if self.debug:
+                print(f"[DEBUG] Penalty multiplier: {penalty_multiplier} (scale: {penalty_scale})")
 
             for node in range(1, self.num_locations):  # Skip depot
                 location = self.locations[node]
@@ -210,10 +240,6 @@ class RoutingSolverEngine:
                     [self.manager.NodeToIndex(node)],
                     final_penalty
                 )
-
-                # Eliminar log repetitivo
-                # if self.debug:
-                #     print(f"[DEBUG] Nodo {node}: score={score}, penalty={final_penalty}")
 
         except Exception as e:
             if self.debug:
@@ -242,11 +268,13 @@ class RoutingSolverEngine:
 
             time_callback_index = self.routing.RegisterTransitCallback(time_callback)
 
-            # Permitir espera y tiempo máximo generoso
+            # Permitir espera y tiempo máximo generoso para más flexibilidad
+            max_slack = 90 * 60  # 90 minutos de holgura para más flexibilidad
+            max_horizon = 14 * 60 * 60  # 14 horas máximo
             self.routing.AddDimension(
                 time_callback_index,
-                30 * 60,  # slack de 30 minutos
-                12 * 60 * 60,  # máximo 12 horas
+                max_slack,
+                max_horizon,
                 True,  # start cumul to zero
                 'Time'
             )
@@ -262,10 +290,25 @@ class RoutingSolverEngine:
                     opening_time = self._time_to_seconds(location['opening_time'])
                     closing_time = self._time_to_seconds(location['closing_time'])
 
+                    # Caso especial: Si closing_time <= opening_time
+                    # Esto puede ser:
+                    # 1. Lugar 24 horas (opening=00:00, closing=23:59) - ya está bien
+                    # 2. Lugar que cierra después de medianoche (ej: opening=22:00, closing=02:00)
+                    #    En este caso, ajustamos closing_time al final del día
+                    if closing_time < opening_time:
+                        # Lugar que cruza medianoche - usar horario hasta fin del día
+                        closing_time = 24 * 60 * 60 - 1  # 23:59:59
+
+                        if self.debug:
+                            print(f"[DEBUG] Lugar {location.get('name', location_idx)} cruza medianoche, "
+                                  f"ajustando closing_time a fin del día (23:59:59)")
+
                     time_dimension.CumulVar(index).SetRange(opening_time, closing_time)
 
-                    # if self.debug:
-                       # print(f"[DEBUG] Time window para nodo {location_idx}: [{opening_time}, {closing_time}]")
+                    if self.debug:
+                        print(f"[DEBUG] Time window para nodo {location_idx} ({location.get('name', 'Unknown')}): "
+                              f"[{opening_time//3600}:{(opening_time%3600)//60:02d}, "
+                              f"{closing_time//3600}:{(closing_time%3600)//60:02d}]")
 
         except Exception as e:
             if self.debug:
@@ -282,20 +325,42 @@ class RoutingSolverEngine:
 
     def _configure_search_parameters(self):
         """
-        Configurar parámetros de búsqueda optimizados
+        Configurar parámetros de búsqueda optimizados dinámicamente
         """
         search_parameters = pywrapcp.DefaultRoutingSearchParameters()
 
-        # Usar estrategia más simple primero
-        search_parameters.first_solution_strategy = (
-            routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC)
+        # Estrategia de primera solución dinámica según tamaño del problema
+        if self.num_locations > 15:
+            # Para problemas grandes, usar estrategia paralela más rápida
+            search_parameters.first_solution_strategy = (
+              routing_enums_pb2.FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION)
+        else:
+            # Para problemas pequeños/medianos, PATH_CHEAPEST_ARC es buena opción
+            search_parameters.first_solution_strategy = (
+                routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC)
 
-        # Metaheurística para mejora local
-        search_parameters.local_search_metaheuristic = (
+        # Metaheurística dinámica según tamaño del problema
+        if self.num_locations > 15:
+            # Para problemas grandes, TABU_SEARCH puede escapar mejor de óptimos locales
+            search_parameters.local_search_metaheuristic = (
+                # routing_enums_pb2.LocalSearchMetaheuristic.TABU_SEARCH)
             routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH)
+        else:
+            # Para problemas pequeños/medianos, GUIDED_LOCAL_SEARCH es muy efectivo
+            search_parameters.local_search_metaheuristic = (
+                routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH)
+
+        # Límite de soluciones a explorar
+        search_parameters.solution_limit = 100
 
         # Límite de tiempo razonable
         search_parameters.time_limit.FromSeconds(self.time_limit_seconds)
+
+        if self.debug:
+            print(f"[DEBUG] Search parameters configurados:")
+            print(f"  - Locations: {self.num_locations}")
+            print(f"  - Time limit: {self.time_limit_seconds}s")
+            print(f"  - Solution limit: 100")
 
         return search_parameters
 

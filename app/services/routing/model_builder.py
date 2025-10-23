@@ -330,26 +330,95 @@ class RoutingModelBuilder:
 
             # Time windows más permisivos
             print("\nDebug: Configurando time windows...")
+            print(f"Debug: start_time del itinerario: {start_time_str} ({start_time_seconds}s)")
+            print(f"Debug: end_time del itinerario: {end_time_str} ({end_time_seconds}s)")
+
             for location_idx, location in enumerate(self.locations):
                 if 'opening_time' in location and 'closing_time' in location:
                     index = manager.NodeToIndex(location_idx)
-                    opening_time = self._time_to_seconds(location['opening_time'])
-                    closing_time = self._time_to_seconds(location['closing_time'])
 
-                    # Validar time windows
+                    # Convertir horarios absolutos a segundos desde medianoche
+                    opening_time_abs = self._time_to_seconds(location['opening_time'])
+                    closing_time_abs = self._time_to_seconds(location['closing_time'])
+
+                    # CLAVE: Convertir a tiempo RELATIVO respecto al start_time del itinerario
+                    # El horizonte empieza en 0 (start_time) y termina en horizon (end_time)
+                    opening_time = opening_time_abs - start_time_seconds
+                    closing_time = closing_time_abs - start_time_seconds
+
+                    # Caso especial 1: Lugares 24 horas (00:00 - 23:59)
+                    is_24h = (location['opening_time'] == "00:00" and location['closing_time'] == "23:59")
+                    if is_24h:
+                        # Lugares 24h disponibles durante todo el horizonte
+                        opening_time = 0
+                        closing_time = horizon
+
+                    # Caso especial 2: Lugares que cruzan medianoche (closing < opening en absoluto)
+                    # Por ejemplo: abre 22:00, cierra 02:00
+                    elif closing_time_abs < opening_time_abs:
+                        # Ajustar closing_time al siguiente día
+                        closing_time = closing_time_abs + (24 * 60 * 60) - start_time_seconds
+                        print(f"Debug: Lugar {location.get('name', location_idx)} cruza medianoche")
+
+                    # Caso especial 3: El lugar abre/cierra fuera de la ventana del itinerario
+                    # Clipear a la ventana disponible [0, horizon]
+                    if opening_time < 0:
+                        opening_time = 0
+                    if closing_time > horizon:
+                        closing_time = horizon
+
+                    # Si el lugar abre después del fin del itinerario, o cierra antes del inicio
+                    # marcar como no disponible usando ventana mínima
+                    if opening_time >= horizon or closing_time <= 0:
+                        print(f"Debug: Lugar {location.get('name', location_idx)} fuera de ventana del itinerario, "
+                              f"usando ventana completa")
+                        opening_time = 0
+                        closing_time = horizon
+
+                    # Validar time windows después de ajustes
                     if opening_time >= closing_time:
-                        print(f"Debug: Time window inválido para nodo {location_idx}: [{opening_time}, {closing_time}]")
+                        print(f"Debug: Time window inválido para nodo {location_idx} ({location.get('name', 'Unknown')}): "
+                              f"[{opening_time}, {closing_time}] (original: [{location['opening_time']}, {location['closing_time']}])")
                         # Usar ventana completa en caso de error
                         opening_time = 0
                         closing_time = horizon
 
-                    # Hacer time windows más permisivos
-                    margin = 60 * 60  # 1 hora de margen
-                    opening_time = max(0, opening_time - margin)
-                    closing_time = min(horizon, closing_time + margin)
+                    # Hacer time windows más permisivos con margen
+                    # IMPORTANTE: NO permitir margen ANTES de apertura (evitar llegadas tempranas)
+                    # Solo permitir margen DESPUÉS del cierre (flexibilidad para salidas tardías)
+                    margin_after_close = 30 * 60  # 30 minutos de margen después del cierre
+                    opening_time_with_margin = opening_time  # SIN margen antes de apertura
+                    closing_time_with_margin = min(horizon, closing_time + margin_after_close)
 
-                    # print(f"Debug: Time window para nodo {location_idx}: [{opening_time/3600:.2f}, {closing_time/3600:.2f}] horas")
-                    time_dimension.CumulVar(index).SetRange(opening_time, closing_time)
+                    # Validación final: asegurar que sigue siendo válido después del margen
+                    if opening_time_with_margin >= closing_time_with_margin:
+                        # Si el margen causó problemas, usar sin margen
+                        opening_time_with_margin = opening_time
+                        closing_time_with_margin = closing_time
+                        print(f"Debug: Margen causó time window inválido para {location.get('name', location_idx)}, "
+                              f"usando sin margen")
+
+                    # Debug detallado para identificar problemas
+                    opening_hrs = opening_time_with_margin / 3600
+                    closing_hrs = closing_time_with_margin / 3600
+                    # Convertir de vuelta a tiempo absoluto para mostrar
+                    abs_opening = (start_time_seconds + opening_time_with_margin) / 3600
+                    abs_closing = (start_time_seconds + closing_time_with_margin) / 3600
+
+                    print(f"Debug: Time window para nodo {location_idx} ({location.get('name', 'Unknown')}): "
+                          f"relativo=[{opening_hrs:.2f}h, {closing_hrs:.2f}h], "
+                          f"absoluto=[{abs_opening:.2f}h, {abs_closing:.2f}h], "
+                          f"original=[{location.get('opening_time')}, {location.get('closing_time')}]")
+
+                    # Validación de seguridad antes de SetRange
+                    if opening_time_with_margin < 0 or closing_time_with_margin > horizon or opening_time_with_margin >= closing_time_with_margin:
+                        print(f"❌ ERROR: Time window inválido detectado antes de SetRange!")
+                        print(f"   opening={opening_time_with_margin}, closing={closing_time_with_margin}, horizon={horizon}")
+                        # Usar valores seguros
+                        opening_time_with_margin = 0
+                        closing_time_with_margin = horizon
+
+                    time_dimension.CumulVar(index).SetRange(opening_time_with_margin, closing_time_with_margin)
 
             print("\nDebug: Configuración de tiempo completada exitosamente")
 

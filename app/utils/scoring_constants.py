@@ -1,25 +1,27 @@
 """Constantes para el servicio de scoring."""
 
 # Pesos para diferentes componentes del score
+# Ajustados para dar más prioridad a proximidad y balancear rating
 SCORING_WEIGHTS = {
-    'RATING': 35.0,
+    'RATING': 30.0,          # Reducido de 35 a 30
     'CATEGORY_RELEVANCE': 25.0,
-    'PROXIMITY': 20.0,
+    'PROXIMITY': 25.0,       # Aumentado de 20 a 25 - priorizar cercanía
     'POPULARITY': 10.0,
     'PRICE_MATCH': 10.0
 }
 
-# Estimación de duración de visita por tipo de lugar (minutos)
+# Duración fija de visita de 60 minutos para todos los lugares
+# Esto simplifica la planificación y evita problemas con estimaciones variables
 VISIT_DURATIONS = {
-    'default': 90,
-    'museum': 105,  # Ajustado para test
+    'default': 60,
+    'museum': 60,
     'park': 60,
-    'restaurant': 75,  # Ajustado para test
-    'cafe': 45,
+    'restaurant': 60,
+    'cafe': 60,
     'shopping': 60,
-    'attraction': 90,
-    'entertainment': 120,
-    'nightlife': 180
+    'attraction': 60,
+    'entertainment': 60,
+    'nightlife': 60
 }
 
 # Estimación de costos por tipo de lugar y nivel de precio

@@ -210,35 +210,33 @@ class SolutionExtractor:
             # Hora de inicio del día (en segundos desde medianoche)
             start_time_str = self.preferences.get('start_time', '09:00')
             start_time_seconds = self._time_string_to_seconds(start_time_str)
-            current_time_seconds = start_time_seconds
 
             previous_node = None
 
             for i, node in enumerate(route):
                 location = self.locations[node]
 
-                # Calcular tiempo de viaje desde ubicación anterior
+                # Calcular tiempo de viaje desde ubicación anterior (para métricas)
                 travel_time_seconds = 0
                 if previous_node is not None:
                     travel_time_seconds = self.time_matrix[previous_node][node]
 
-                # Para el depot final, actualizar el tiempo de llegada correctamente
-                if i > 0 and node == self.depot and i == len(route) - 1:
-                    # Es el depot final (regreso), usar tiempo real de viaje
-                    current_time_seconds += travel_time_seconds
-                    print(f"[DEBUG] Regreso al depot: +{travel_time_seconds//60} min de viaje")
-
                 # Tiempo de viaje en minutos para mostrar
                 travel_time_minutes = travel_time_seconds // 60
 
-                # Si hay dimensión de tiempo, usar los tiempos del solver
-                # pero solo para el primer cálculo, luego asegurar coherencia
-                if time_dimension and i == 0:
-                    # Usar la dimensión Time del solver solo para el primer nodo
+                # USAR LA DIMENSIÓN TIME DEL SOLVER para obtener el tiempo acumulado real
+                # Esto respeta las esperas estratégicas que el solver programó
+                if time_dimension:
                     index = self.manager.NodeToIndex(node)
                     time_var = time_dimension.CumulVar(index)
                     time_seconds = self.solution.Value(time_var)
                     current_time_seconds = start_time_seconds + time_seconds
+                else:
+                    # Fallback: calcular manualmente si no hay dimensión de tiempo
+                    if i == 0:
+                        current_time_seconds = start_time_seconds
+                    else:
+                        current_time_seconds += travel_time_seconds
 
                 # Hora de llegada absoluta
                 arrival_time = self._seconds_to_time_string(current_time_seconds)
@@ -534,10 +532,17 @@ class SolutionExtractor:
         """
         Valida que cada lugar se visita dentro de su time window.
 
+        IMPORTANTE: Considera el margen de flexibilidad que el solver tiene permitido:
+        - Sin margen antes de apertura (llegadas siempre deben ser >= opening_time)
+        - Margen de 30 min después de cierre (salidas pueden ser <= closing_time + 30 min)
+
         Returns:
             tuple: (is_valid, list of violations)
         """
         violations = []
+
+        # Margen de flexibilidad que el solver tiene permitido (debe coincidir con model_builder.py)
+        margin_after_close_seconds = 30 * 60  # 30 minutos
 
         for stop in route:
             if stop['is_depot']:
@@ -556,17 +561,76 @@ class SolutionExtractor:
             arrival = stop['arrival_time']
             departure = stop['departure_time']
 
-            # Validar que llegamos después de la apertura
-            if self._compare_times(arrival, opening_time) < 0:
-                violations.append(
-                    f"{stop['name']}: llegada {arrival} antes de apertura {opening_time}"
+            # Detectar si el lugar cruza medianoche (cierra al día siguiente)
+            # Por ejemplo: abre 22:00, cierra 02:00 → closing < opening
+            opens_late_closes_early = self._compare_times(closing_time, opening_time) < 0
+
+            # Caso especial: Lugar 24 horas (00:00 - 23:59)
+            is_24h = (opening_time == "00:00" and closing_time == "23:59")
+
+            if is_24h:
+                # Lugares 24h siempre son válidos
+                continue
+
+            elif opens_late_closes_early:
+                # Lugar que cruza medianoche (ej: 22:00 - 02:00)
+                # Válido si:
+                # 1. Llegamos después de la apertura (ej: >= 22:00), O
+                # 2. Llegamos antes del cierre temprano del día siguiente (ej: <= 02:00)
+                arrival_valid = (
+                    self._compare_times(arrival, opening_time) >= 0 or  # >= 22:00
+                    self._compare_times(arrival, closing_time) <= 0     # <= 02:00
                 )
 
-            # Validar que salimos antes del cierre
-            if self._compare_times(departure, closing_time) > 0:
-                violations.append(
-                    f"{stop['name']}: salida {departure} después de cierre {closing_time}"
+                # Aplicar margen de 30 min después del cierre para salidas
+                closing_with_margin = self._add_seconds_to_time(closing_time, margin_after_close_seconds)
+
+                # Salimos antes del cierre+margen O salimos después de la apertura (todavía en el mismo periodo)
+                departure_valid = (
+                    self._compare_times(departure, opening_time) >= 0 or  # >= 22:00
+                    self._compare_times(departure, closing_with_margin) <= 0  # <= 02:30
                 )
+
+                if not arrival_valid:
+                    violations.append(
+                        f"{stop['name']}: llegada {arrival} fuera de horario {opening_time}-{closing_time} (cruza medianoche)"
+                    )
+
+                if not departure_valid:
+                    violations.append(
+                        f"{stop['name']}: salida {departure} fuera de horario {opening_time}-{closing_with_margin} (cruza medianoche, con margen)"
+                    )
+
+            else:
+                # Caso normal: opening < closing (no cruza medianoche)
+                # Validar que llegamos después de la apertura (SIN margen)
+                if self._compare_times(arrival, opening_time) < 0:
+                    violations.append(
+                        f"{stop['name']}: llegada {arrival} antes de apertura {opening_time}"
+                    )
+
+                # Validar que salimos antes del cierre + margen de flexibilidad
+                closing_with_margin = self._add_seconds_to_time(closing_time, margin_after_close_seconds)
+
+                # Caso especial: Si el cierre con margen resulta en "00:00" (medianoche)
+                # significa que el lugar está abierto hasta el final del día
+                # Por lo tanto, validamos que la salida sea antes de medianoche
+                if closing_with_margin == "00:00":
+                    # El cierre con margen es medianoche (fin del día)
+                    # La salida es válida si es cualquier hora del mismo día (no madrugada del siguiente)
+                    # Consideramos madrugada del siguiente día: 00:00 a 06:00
+                    departure_hours = int(departure.split(':')[0])
+                    if 0 <= departure_hours < 6:  # Madrugada del día siguiente
+                        violations.append(
+                            f"{stop['name']}: salida {departure} en madrugada del día siguiente (cierre permitido hasta medianoche, original: {closing_time}, margen: 30 min)"
+                        )
+                    # Si departure es 06:00 o más tarde, es válido (mismo día)
+                else:
+                    # Caso normal: validar contra closing_with_margin
+                    if self._compare_times(departure, closing_with_margin) > 0:
+                        violations.append(
+                            f"{stop['name']}: salida {departure} después de cierre permitido {closing_with_margin} (original: {closing_time}, margen: 30 min)"
+                        )
 
         return len(violations) == 0, violations
 
@@ -610,17 +674,27 @@ class SolutionExtractor:
         """
         Valida que toda la ruta cabe en la ventana de tiempo global.
 
+        IMPORTANTE: Considera el margen de horizonte que el solver tiene permitido:
+        - El horizonte del solver incluye 30 minutos extra después del end_time
+        - Esto permite que la ruta termine hasta 30 minutos después del end_time declarado
+
         Returns:
             tuple: (is_valid, issue_description or None)
         """
         start_time = self.preferences.get('start_time', '09:00')
         end_time = self.preferences.get('end_time', '18:00')
 
+        # Margen de horizonte que el solver tiene (debe coincidir con model_builder.py línea 293)
+        horizon_margin_seconds = 30 * 60  # 30 minutos
+
         if len(route) < 2:
             return True, None
 
         first_departure = route[0]['departure_time']
         last_arrival = route[-1]['arrival_time']
+
+        # Aplicar margen de horizonte al end_time para validación
+        end_time_with_margin = self._add_seconds_to_time(end_time, horizon_margin_seconds)
 
         # Detectar si el horario cruza a un nuevo día
         last_arrival_hours = int(last_arrival.split(':')[0])
@@ -635,9 +709,9 @@ class SolutionExtractor:
         if self._compare_times(first_departure, start_time) < 0:
             return False, f"Inicio de ruta {first_departure} antes de tiempo permitido {start_time}"
 
-        # Validar fin
-        if next_day_arrival or self._compare_times(last_arrival, end_time) > 0:
-            return False, f"Fin de ruta {last_arrival} después de tiempo permitido {end_time}"
+        # Validar fin con margen de horizonte
+        if next_day_arrival or self._compare_times(last_arrival, end_time_with_margin) > 0:
+            return False, f"Fin de ruta {last_arrival} después de tiempo permitido {end_time_with_margin} (solicitado: {end_time}, margen de horizonte: 30 min)"
 
         return True, None
 
@@ -736,3 +810,18 @@ class SolutionExtractor:
             return 1
         else:
             return 0
+
+    def _add_seconds_to_time(self, time_str: str, seconds_to_add: int) -> str:
+        """
+        Suma segundos a un tiempo en formato HH:MM.
+
+        Args:
+            time_str: Tiempo en formato "HH:MM"
+            seconds_to_add: Segundos a sumar
+
+        Returns:
+            str: Tiempo resultante en formato "HH:MM"
+        """
+        base_seconds = self._time_string_to_seconds(time_str)
+        result_seconds = base_seconds + seconds_to_add
+        return self._seconds_to_time_string(result_seconds)

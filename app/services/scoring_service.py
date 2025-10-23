@@ -319,38 +319,21 @@ class ScoringService:
     def estimate_visit_duration(self, place_data: Dict) -> int:
         """
         Estimar duración de visita en minutos.
-        Basado en:
-        1. Tipo de categoría (tabla de duraciones)
-        2. Rating alto (+15 min)
-        3. Popularidad alta (+10 min)
-        4. Price level alto (+15 min para lugares premium)
+        Ahora usa duración fija de 60 minutos para todos los lugares
+        para simplificar la planificación y evitar problemas con el solver.
+
         Returns:
-            Duración en minutos
+            Duración en minutos (siempre 60)
         """
-        category_name = place_data.get('category', {}).get('name', '').lower()
-        base_duration = self._get_base_duration_for_category(category_name)
-        adjustments = 0
-        rating = place_data.get('rating', 0)
-        if rating >= 9.0:
-            adjustments += 15
-            self.logger.debug(f"High rating ({rating}): +15 min")
-        photos = place_data.get('photos', [])
-        if len(photos) >= 10:
-            adjustments += 10
-            self.logger.debug(f"High popularity ({len(photos)} photos): +10 min")
-        price_level = place_data.get('price_level', 2)
-        if price_level == 4:
-            adjustments += 15
-            self.logger.debug(f"Premium venue (price level 4): +15 min")
-        total_duration = base_duration + adjustments
-        min_duration = 30
-        max_duration = 240
-        total_duration = max(min_duration, min(max_duration, total_duration))
-        self.logger.debug(
-            f"Duration for {place_data.get('name')}: "
-            f"{base_duration} base + {adjustments} adjustments = {total_duration} min"
-        )
-        return total_duration
+        # Duración fija de 60 minutos para todos los lugares
+        fixed_duration = 60
+
+        if self.logger.isEnabledFor(logging.DEBUG):
+            self.logger.debug(
+                f"Duration for {place_data.get('name')}: {fixed_duration} min (fixed)"
+            )
+
+        return fixed_duration
 
     def _get_base_duration_for_category(self, category_name: str) -> int:
         """
