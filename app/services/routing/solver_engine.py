@@ -59,19 +59,22 @@ class RoutingSolverEngine:
     Configura constraints, penalties y ejecuta el solver de OR-Tools
     """
 
-    def __init__(self, manager, routing, locations: List[Dict], preferences: Dict):
+    def __init__(self, manager, routing, locations: List[Dict], preferences: Dict, use_disjunctions: bool = True):
         """
         Args:
             manager: RoutingIndexManager de OR-Tools
             routing: RoutingModel de OR-Tools
             locations: Lista de ubicaciones con metadata
             preferences: Preferencias del usuario (time windows, budget, etc.)
+            use_disjunctions: Si es True, usa disjunctions para lugares opcionales.
+                             Si es False, todos los lugares son obligatorios (para optimización de actividades).
         """
         self.manager = manager
         self.routing = routing
         self.locations = locations
         self.preferences = preferences
         self.num_locations = len(locations)
+        self.use_disjunctions = use_disjunctions
 
         # Configuración por defecto
         self.base_penalty_multiplier = int(preferences.get('penalty_multiplier', 5000))
@@ -85,7 +88,7 @@ class RoutingSolverEngine:
             default_time = 15
 
         self.time_limit_seconds = int(preferences.get('time_limit_seconds', default_time))
-        self.debug = preferences.get('debug', False)
+        self.debug = preferences.get('debug', True)
 
         # Almacenar referencias a dimensiones creadas
         self.time_dimension = None
@@ -159,8 +162,19 @@ class RoutingSolverEngine:
 
     def _add_visits_dimension(self):
         """
-        Agregar dimensión para controlar el número de visitas
+        Agregar dimensión para controlar el número de visitas.
+
+        IMPORTANTE: Solo se usa cuando use_disjunctions=True (nodos opcionales).
+        Cuando use_disjunctions=False, todos los nodos son obligatorios por defecto,
+        por lo que no se necesita esta dimensión.
         """
+        # Si no usamos disjunctions, todos los nodos son obligatorios
+        # No necesitamos dimensión de visitas
+        if not self.use_disjunctions:
+            if self.debug:
+                print(f"[DEBUG] Dimensión de visitas NO necesaria (use_disjunctions=False)")
+            return
+
         try:
             dimension_name = 'Visits'
             self.routing.AddConstantDimension(
@@ -195,7 +209,22 @@ class RoutingSolverEngine:
         Agregar penalizaciones basadas en score y tipo de experiencia.
         Las penalizaciones deben ser ALTAS para que el solver PREFIERA visitar lugares.
         Ajustadas dinámicamente según número de lugares para evitar infactibilidad.
+
+        Si use_disjunctions es False, NO agrega disjunctions (todos los nodos son obligatorios por defecto).
         """
+        # Si no usamos disjunctions, simplemente NO agregar disjunctions
+        # En OR-Tools, por defecto todos los nodos son obligatorios si no se agregan disjunctions
+        if not self.use_disjunctions:
+            if self.debug:
+                print("[DEBUG] Modo sin disjunctions: Todos los nodos son OBLIGATORIOS por defecto")
+                print("[DEBUG] No se agregan disjunctions - OR-Tools visitará TODOS los nodos")
+                for node in range(1, self.num_locations):
+                    location = self.locations[node]
+                    print(f"[DEBUG] Nodo {node} ({location.get('name', 'Unknown')}) será visitado obligatoriamente")
+
+            return
+
+        # Código original para cuando use_disjunctions=True
         try:
             # Penalizaciones dinámicas: reducir para problemas más grandes
             # Esto permite más flexibilidad al solver para encontrar soluciones
@@ -268,8 +297,9 @@ class RoutingSolverEngine:
 
             time_callback_index = self.routing.RegisterTransitCallback(time_callback)
 
-            # Permitir espera y tiempo máximo generoso para más flexibilidad
-            max_slack = 90 * 60  # 90 minutos de holgura para más flexibilidad
+            # AUMENTAR max_slack para dar MUCHA más flexibilidad
+            # Esto es crítico para nodos obligatorios sin horarios específicos
+            max_slack = 180 * 60  # 3 HORAS de holgura (antes era 90 min)
             max_horizon = 14 * 60 * 60  # 14 horas máximo
             self.routing.AddDimension(
                 time_callback_index,
@@ -281,34 +311,72 @@ class RoutingSolverEngine:
 
             time_dimension = self.routing.GetDimensionOrDie('Time')
 
+            # Obtener ventana de tiempo del itinerario
+            itinerary_start = self._time_to_seconds(self.preferences.get('start_time', '00:00'))
+            itinerary_end = self._time_to_seconds(self.preferences.get('end_time', '23:59'))
+
             # Agregar time windows
             for location_idx, location in enumerate(self.locations):
-                if 'opening_time' in location and 'closing_time' in location:
-                    index = self.manager.NodeToIndex(location_idx)
+                index = self.manager.NodeToIndex(location_idx)
 
-                    # Convertir horarios a segundos desde inicio del día
-                    opening_time = self._time_to_seconds(location['opening_time'])
-                    closing_time = self._time_to_seconds(location['closing_time'])
-
-                    # Caso especial: Si closing_time <= opening_time
-                    # Esto puede ser:
-                    # 1. Lugar 24 horas (opening=00:00, closing=23:59) - ya está bien
-                    # 2. Lugar que cierra después de medianoche (ej: opening=22:00, closing=02:00)
-                    #    En este caso, ajustamos closing_time al final del día
-                    if closing_time < opening_time:
-                        # Lugar que cruza medianoche - usar horario hasta fin del día
-                        closing_time = 24 * 60 * 60 - 1  # 23:59:59
-
-                        if self.debug:
-                            print(f"[DEBUG] Lugar {location.get('name', location_idx)} cruza medianoche, "
-                                  f"ajustando closing_time a fin del día (23:59:59)")
-
-                    time_dimension.CumulVar(index).SetRange(opening_time, closing_time)
-
+                # Para el depot, usar la ventana del itinerario
+                if location_idx == 0:
+                    time_dimension.CumulVar(index).SetRange(itinerary_start, itinerary_end)
                     if self.debug:
-                        print(f"[DEBUG] Time window para nodo {location_idx} ({location.get('name', 'Unknown')}): "
-                              f"[{opening_time//3600}:{(opening_time%3600)//60:02d}, "
-                              f"{closing_time//3600}:{(closing_time%3600)//60:02d}]")
+                        print(f"[DEBUG] Depot (nodo 0): ventana de tiempo del itinerario "
+                              f"[{itinerary_start//3600}:{(itinerary_start%3600)//60:02d}, "
+                              f"{itinerary_end//3600}:{(itinerary_end%3600)//60:02d}]")
+                    continue
+
+                # Para actividades, verificar si tienen horarios específicos
+                hours = location.get('hours')
+                has_specific_hours = False
+                opening_time = itinerary_start
+                closing_time = itinerary_end
+
+                if hours and isinstance(hours, dict):
+                    # Verificar si tiene horarios específicos
+                    if 'opening_time' in hours and 'closing_time' in hours:
+                        has_specific_hours = True
+                        opening_time = self._time_to_seconds(hours['opening_time'])
+                        closing_time = self._time_to_seconds(hours['closing_time'])
+                    elif 'display' in hours and hours['display']:
+                        # Intentar parsear el display
+                        has_specific_hours = True
+                        # Por ahora, usar ventana completa si no podemos parsear
+                        opening_time = itinerary_start
+                        closing_time = itinerary_end
+
+                # Si NO tiene horarios específicos, usar TODA la ventana del itinerario
+                # Esto es CRÍTICO para nodos obligatorios
+                if not has_specific_hours:
+                    opening_time = itinerary_start
+                    closing_time = itinerary_end
+                    if self.debug:
+                        print(f"[DEBUG] Nodo {location_idx} ({location.get('name', 'Unknown')}): "
+                              f"SIN horarios específicos, usando ventana completa del itinerario "
+                              f"[{itinerary_start//3600}:{(itinerary_start%3600)//60:02d} - "
+                              f"{itinerary_end//3600}:{(itinerary_end%3600)//60:02d}]")
+
+                # Caso especial: Si closing_time <= opening_time
+                if closing_time < opening_time:
+                    closing_time = 24 * 60 * 60 - 1  # 23:59:59
+                    if self.debug:
+                        print(f"[DEBUG] Lugar {location.get('name', location_idx)} cruza medianoche, "
+                              f"ajustando closing_time a fin del día (23:59:59)")
+
+                time_dimension.CumulVar(index).SetRange(opening_time, closing_time)
+
+                hours_type = "ESPECÍFICOS" if has_specific_hours else "FLEXIBLES (todo el día)"
+                print(f"[DEBUG] Time window para nodo {location_idx} ({location.get('name', 'Unknown')}): "
+                      f"[{opening_time//3600}:{(opening_time%3600)//60:02d}, "
+                      f"{closing_time//3600}:{(closing_time%3600)//60:02d}] ({hours_type})")
+
+                # LOG CRÍTICO: Mostrar si el nodo tiene horarios en hours
+                if hours:
+                    print(f"[DEBUG]    Datos de hours: {hours}")
+                else:
+                    print(f"[DEBUG]    Sin datos de hours (None)")
 
         except Exception as e:
             if self.debug:
@@ -395,18 +463,62 @@ class RoutingSolverEngine:
 
     def _solve_transit_only(self):
         """
-        Configuración más simple: solo el transit callback, sin penalties ni dimensiones
+        Configuración más simple: solo el transit callback.
+        Si use_disjunctions=False, mantiene todos los nodos obligatorios.
         """
         try:
-            # No agregar nada más - solo usar el transit callback del model builder
+            # Importante: NO agregar disjunctions si use_disjunctions=False
+            # Esto mantiene todos los nodos como obligatorios
+            if self.use_disjunctions:
+                # Solo agregar penalizaciones bajas si se permite usar disjunctions
+                for location_idx in range(1, self.num_locations):
+                    if location_idx >= len(self.locations):
+                        continue
+                    node_index = self.manager.NodeToIndex(location_idx)
+                    penalty = 1000  # Penalty bajo
+                    self.routing.AddDisjunction([node_index], penalty)
+
+                if self.debug:
+                    print("[DEBUG] Fallback con disjunctions (nodos opcionales)")
+            else:
+                if self.debug:
+                    print("[DEBUG] Fallback SIN disjunctions (todos los nodos OBLIGATORIOS)")
+
+            # Intentar agregar la dimensión de visitas SOLO si usamos disjunctions
+            # Cuando use_disjunctions=False, todos los nodos son obligatorios automáticamente
+            if self.use_disjunctions:
+                try:
+                    min_visits = self.preferences.get('min_visits', 1)
+                    max_visits = self.preferences.get('max_visits', self.num_locations)
+
+                    dimension_name = 'Visits'
+                    self.routing.AddConstantDimension(
+                        1,  # increment by 1 for each location visited
+                        self.num_locations,  # maximum value
+                        True,  # start cumul to zero
+                        dimension_name)
+
+                    visit_dimension = self.routing.GetDimensionOrDie(dimension_name)
+                    end_index = self.routing.End(0)
+                    visit_dimension.SetCumulVarRange(end_index, min_visits, max_visits)
+
+                    if self.debug:
+                        print(f"[DEBUG] Dimensión de visitas agregada en fallback: min={min_visits}, max={max_visits}")
+                except Exception as e:
+                    if self.debug:
+                        print(f"[DEBUG] No se pudo agregar dimensión de visitas en fallback: {e}")
+            else:
+                if self.debug:
+                    print(f"[DEBUG] Dimensión de visitas NO necesaria en fallback (todos los nodos obligatorios)")
+
             search_parameters = pywrapcp.DefaultRoutingSearchParameters()
             search_parameters.first_solution_strategy = (
                 routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC
             )
-            search_parameters.time_limit.seconds = 10
+            search_parameters.time_limit.seconds = 30  # Más tiempo para resolver
 
             if self.debug:
-                print("[DEBUG] Solving con solo transit callback...")
+                print("[DEBUG] Solving con configuración de fallback...")
 
             return self.routing.SolveWithParameters(search_parameters)
 

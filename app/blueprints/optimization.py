@@ -729,3 +729,190 @@ def _convert_external_to_internal_format(external_data):
     }
 
     return formatted
+
+
+def _normalize_payload_time_format(data):
+    """
+    Normaliza los formatos de tiempo en el payload de HH:MM:SS a HH:MM.
+
+    Args:
+        data: Dict con el payload original
+
+    Returns:
+        Dict: Payload con tiempos normalizados
+    """
+    if 'itinerary' in data and 'time_window' in data['itinerary']:
+        time_window = data['itinerary']['time_window']
+
+        # Normalizar start
+        if 'start' in time_window and isinstance(time_window['start'], str):
+            # Convertir HH:MM:SS a HH:MM
+            time_window['start'] = time_window['start'][:5] if len(time_window['start']) > 5 else time_window['start']
+
+        # Normalizar end
+        if 'end' in time_window and isinstance(time_window['end'], str):
+            # Convertir HH:MM:SS a HH:MM
+            time_window['end'] = time_window['end'][:5] if len(time_window['end']) > 5 else time_window['end']
+
+    return data
+
+
+# ============================================================================
+# ENDPOINT: OPTIMIZE ACTIVITIES
+# ============================================================================
+
+# Servicios para optimización de actividades (lazy initialization)
+_activity_optimizer_service = None
+
+
+def get_activity_optimizer_service():
+    """Lazy initialization del activity optimizer service"""
+    global _activity_optimizer_service
+
+    if _activity_optimizer_service is None:
+        from app.services.activity_optimizer_service import ActivityOptimizerService
+        from app.services.mapbox_service import MapboxService
+
+        # Inicializar servicios
+        mapbox_api_key = current_app.config.get('MAPBOX_API_KEY') or current_app.config.get('MAPBOX_ACCESS_TOKEN')
+        mapbox_service = MapboxService(access_token=mapbox_api_key)
+        _activity_optimizer_service = ActivityOptimizerService(mapbox_service)
+
+    return _activity_optimizer_service
+
+
+@optimization_bp.route('/optimize-activities', methods=['POST'])
+@require_json
+@handle_errors
+def optimize_activities():
+    """
+    Optimiza el orden y horarios de actividades existentes en un itinerario.
+
+    POST /api/v1/optimization/optimize-activities
+
+    Request body debe cumplir con ActivityOptimizationPayload:
+    {
+        "itinerary": {
+            "id": 123,
+            "date": "2025-10-25",
+            "origin": {"lat": 20.6597, "lng": -103.3496},
+            "time_window": {
+                "start": "09:00",
+                "end": "18:00",
+                "total_minutes": 540
+            },
+            "budget": {
+                "total": 1500.0,
+                "avg_per_activity": 300.0
+            }
+        },
+        "activities": [
+            {
+                "id": 1,
+                "name": "Actividad 1",
+                "description": "Descripción",
+                "location": {"lat": 20.73, "lng": -103.39},
+                "category": {"id": "cat1", "name": "Categoría 1"},
+                "estimated_duration": 120,
+                "estimated_cost": 300.0,
+                "rating": 8.8,
+                "current_sequence": 1,
+                "place_data": {
+                    "fsq_id": "...",
+                    "hours": {
+                        "display": "09:00 - 18:00",
+                        "is_open": true,
+                        "opening_time": "09:00",
+                        "closing_time": "18:00"
+                    }
+                }
+            }
+        ],
+        "options": {
+            "preserve_order": false,
+            "minimize_travel_time": true,
+            "balance_timing": true
+        },
+        "metadata": {
+            "request_id": "req_123456",
+            "timestamp": "2025-10-25T09:00:00Z"
+        }
+    }
+
+    Returns:
+        ActivityOptimizationSuccessResponse o ActivityOptimizationErrorResponse
+    """
+    start_time = time.time()
+
+    # 1. Obtener datos
+    data = request.get_json()
+    print(f"Payload: {data.get('itinerary')}")
+    print(f"Payload: {data.get('activities')}")
+
+    # 1.1 Normalizar formato de tiempo (HH:MM:SS -> HH:MM)
+    data = _normalize_payload_time_format(data)
+
+    # 2. Validar usando Pydantic
+    try:
+        from app.models.activity_payload import ActivityOptimizationPayload
+
+        payload = ActivityOptimizationPayload(**data)
+
+        current_app.logger.info(f"📋 Optimizando actividades para itinerario {payload.itinerary.id}")
+        current_app.logger.info(f"   Request ID: {payload.metadata.request_id}")
+        current_app.logger.info(f"   Actividades: {len(payload.activities)}")
+
+    except Exception as e:
+        current_app.logger.error(f"Error de validación: {e}")
+        return jsonify({
+            'success': False,
+            'request_id': data.get('metadata', {}).get('request_id', 'unknown'),
+            'itinerary_id': data.get('itinerary', {}).get('id', 0),
+            'error': {
+                'code': 'VALIDATION_ERROR',
+                'message': 'Error en la validación de datos',
+                'details': str(e),
+                'suggestions': [
+                    'Verificar que todos los campos requeridos estén presentes',
+                    'Verificar que los tipos de datos sean correctos',
+                    'Consultar la documentación de la API'
+                ]
+            }
+        }), 400
+
+    # 3. Ejecutar optimización
+    try:
+        service = get_activity_optimizer_service()
+        result = service.optimize_activities(payload)
+
+        # Calcular tiempo de procesamiento
+        processing_time = time.time() - start_time
+
+        # Agregar tiempo de procesamiento a metadata
+        if 'metadata' in result:
+            result['metadata']['processing_time_seconds'] = round(processing_time, 3)
+
+        # Determinar status code basado en resultado
+        status_code = 200 if result.get('success') else 400
+
+        current_app.logger.info(
+            f"✅ Optimización completada en {processing_time:.2f}s - "
+            f"Success: {result.get('success')}"
+        )
+
+        return jsonify(result), status_code
+
+    except Exception as e:
+        current_app.logger.error(f"❌ Error en optimización: {e}", exc_info=True)
+
+        return jsonify({
+            'success': False,
+            'request_id': payload.metadata.request_id,
+            'itinerary_id': payload.itinerary.id,
+            'error': {
+                'code': 'INTERNAL_ERROR',
+                'message': 'Error interno en el procesamiento',
+                'details': str(e),
+                'suggestions': ['Contactar al soporte técnico']
+            }
+        }), 500
