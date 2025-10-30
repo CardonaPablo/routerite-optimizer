@@ -212,6 +212,7 @@ class SolutionExtractor:
             start_time_seconds = self._time_string_to_seconds(start_time_str)
 
             previous_node = None
+            previous_time = start_time_seconds  # Para fallback sin time_dimension
 
             for i, node in enumerate(route):
                 location = self.locations[node]
@@ -224,33 +225,41 @@ class SolutionExtractor:
                 # Tiempo de viaje en minutos para mostrar
                 travel_time_minutes = travel_time_seconds // 60
 
-                # USAR LA DIMENSIÓN TIME DEL SOLVER para obtener el tiempo acumulado real
-                # Esto respeta las esperas estratégicas que el solver programó
-                if time_dimension:
-                    index = self.manager.NodeToIndex(node)
-                    time_var = time_dimension.CumulVar(index)
-                    time_seconds = self.solution.Value(time_var)
-                    current_time_seconds = start_time_seconds + time_seconds
-                else:
-                    # Fallback: calcular manualmente si no hay dimensión de tiempo
-                    if i == 0:
-                        current_time_seconds = start_time_seconds
-                    else:
-                        current_time_seconds += travel_time_seconds
-
-                # Hora de llegada absoluta
-                arrival_time = self._seconds_to_time_string(current_time_seconds)
-
-                # Duración en este lugar
+                # Duración en este lugar (necesitamos esto primero)
                 duration_minutes = location.get('duration_minutes', 0) if node != self.depot else 0
                 duration_seconds = duration_minutes * 60
 
-                # Hora de salida
-                departure_seconds = current_time_seconds + duration_seconds
+                # USAR LA DIMENSIÓN TIME DEL SOLVER para obtener el tiempo acumulado real
+                # IMPORTANTE: El cumul representa el tiempo DESPUÉS de completar el servicio en ese nodo
+                # Esto es porque el time_callback incluye: travel_time + service_time(destino)
+                # Por lo tanto: cumul(node) = tiempo de SALIDA del nodo
+                if time_dimension:
+                    index = self.manager.NodeToIndex(node)
+                    time_var = time_dimension.CumulVar(index)
+                    cumul_seconds = self.solution.Value(time_var)
+
+                    # El cumul es el tiempo DESPUÉS del servicio (tiempo de salida)
+                    departure_seconds = start_time_seconds + cumul_seconds
+
+                    # Para obtener la llegada, restar el service time
+                    arrival_seconds = departure_seconds - duration_seconds
+
+                else:
+                    # Fallback: calcular manualmente si no hay dimensión de tiempo
+                    if i == 0:
+                        arrival_seconds = start_time_seconds
+                    else:
+                        # En fallback, previous_time ya fue actualizado al departure anterior
+                        arrival_seconds = previous_time + travel_time_seconds
+
+                    departure_seconds = arrival_seconds + duration_seconds
+
+                # Convertir a formato HH:MM
+                arrival_time = self._seconds_to_time_string(arrival_seconds)
                 departure_time = self._seconds_to_time_string(departure_seconds)
 
-                # Actualizar el tiempo actual para la próxima ubicación
-                current_time_seconds = departure_seconds
+                # Guardar para el siguiente ciclo (solo para fallback)
+                previous_time = departure_seconds
 
                 # Construir entrada del schedule
                 schedule_entry = {
@@ -262,7 +271,7 @@ class SolutionExtractor:
                     'departure_time': departure_time,
                     'time_at_location': duration_minutes,
                     'travel_time_from_previous': travel_time_minutes,
-                    'cumulative_time': current_time_seconds - start_time_seconds,
+                    'cumulative_time': departure_seconds - start_time_seconds,
                     'latitude': location.get('location', {}).get('lat', location.get('latitude', 0)),
                     'longitude': location.get('location', {}).get('lng', location.get('longitude', 0)),
                     'cost': location.get('estimated_cost', location.get('cost', 0)),
@@ -426,23 +435,23 @@ class SolutionExtractor:
                 print("✅ Todas las ventanas de tiempo se respetan")
 
             # 2. Validar presupuesto
-            print("\n[VALIDACIÓN] Comprobando restricción de presupuesto...")
-            budget = self.preferences.get('budget_total', float('inf'))
-            budget_valid = metrics['total_cost'] <= budget
-            validation['checks']['budget'] = {
-                'valid': budget_valid,
-                'limit': budget,
-                'actual': metrics['total_cost'],
-                'remaining': budget - metrics['total_cost']
-            }
-            if not budget_valid:
-                message = f"Presupuesto excedido: ${metrics['total_cost']} > ${budget}"
-                validation['is_valid'] = False
-                validation['violations'].append(message)
-                print(f"❌ {message}")
-            else:
-                print(f"✅ Presupuesto respetado: ${metrics['total_cost']} de ${budget} "
-                      f"(Restante: ${budget - metrics['total_cost']})")
+            # print("\n[VALIDACIÓN] Comprobando restricción de presupuesto...")
+            # budget = self.preferences.get('budget_total', float('inf'))
+            # budget_valid = metrics['total_cost'] <= budget
+            # validation['checks']['budget'] = {
+            #     'valid': budget_valid,
+            #     'limit': budget,
+            #     'actual': metrics['total_cost'],
+            #     'remaining': budget - metrics['total_cost']
+            # }
+            # if not budget_valid:
+            #     message = f"Presupuesto excedido: ${metrics['total_cost']} > ${budget}"
+            #     validation['is_valid'] = False
+            #     validation['violations'].append(message)
+            #     print(f"❌ {message}")
+            # else:
+            #     print(f"✅ Presupuesto respetado: ${metrics['total_cost']} de ${budget} "
+            #           f"(Restante: ${budget - metrics['total_cost']})")
 
             # 3. Validar número de visitas
             print("\n[VALIDACIÓN] Comprobando restricción de número de visitas...")

@@ -183,9 +183,32 @@ class ActivityOptimizerService:
         # 2. Agregar todas las actividades del payload
         for idx, activity in enumerate(payload.activities, start=1):
             # Extraer horarios del place_data
+            # Aceptar hours si tiene opening_time/closing_time O formato 'regular' de Foursquare
+            # Si no los tiene, dejarlo como None para que use toda la ventana del itinerario
             hours_data = None
             if 'hours' in activity.place_data:
-                hours_data = activity.place_data['hours']
+                raw_hours = activity.place_data['hours']
+                if isinstance(raw_hours, dict):
+                    # Opción 1: Tiene opening_time Y closing_time explícitos
+                    has_direct_times = 'opening_time' in raw_hours and 'closing_time' in raw_hours
+
+                    # Opción 2: Tiene formato 'regular' de Foursquare
+                    has_regular_format = ('regular' in raw_hours and
+                                         isinstance(raw_hours['regular'], list) and
+                                         len(raw_hours['regular']) > 0)
+
+                    if has_direct_times or has_regular_format:
+                        hours_data = raw_hours
+                        if self.debug and has_regular_format:
+                            logger.info(f"   ✓ Horarios Foursquare detectados para {activity.name}: {raw_hours.get('display', 'N/A')}")
+                    else:
+                        # Si tiene solo 'display' u otros campos sin tiempos parseables,
+                        # NO pasar hours - el solver usará toda la ventana del itinerario
+                        if self.debug:
+                            logger.info(f"   ℹ️ Sin horarios parseables para {activity.name}, usando ventana completa del itinerario")
+
+            # Validar y ajustar duración: mínimo 15 minutos
+            duration = max(15, activity.estimated_duration)
 
             location_data = {
                 'name': activity.name,
@@ -193,7 +216,7 @@ class ActivityOptimizerService:
                     'lat': activity.location.lat,
                     'lng': activity.location.lng
                 },
-                'duration_minutes': activity.estimated_duration,
+                'duration_minutes': duration,
                 'cost': activity.estimated_cost,
                 'rating': activity.rating or 5.0,
                 'score': (activity.rating or 5.0) * 10,  # Convertir rating 0-10 a score 0-100
@@ -206,6 +229,10 @@ class ActivityOptimizerService:
 
             locations.append(location_data)
             activity_map[idx] = activity.id
+
+            # Log ajustes de duración si hubo cambios
+            if self.debug and activity.estimated_duration != duration:
+                logger.warning(f"   ⚠️ Duración ajustada de {activity.estimated_duration} a {duration} min (mínimo 15 min)")
 
             if self.debug:
                 # Log detallado de horarios
@@ -609,14 +636,19 @@ class ActivityOptimizerService:
             'optimization_model': 'OR-Tools TSP'
         }
 
+        # Verificar validación de la solución
+        validation = solution.get('validation', {})
+        is_valid = validation.get('is_valid', False)
+
         if self.debug:
             logger.info(f"📦 Respuesta generada:")
             logger.info(f"   - Actividades: {len(optimized_activities)}")
             logger.info(f"   - Tiempo total: {time_stats['total_duration_minutes']} min")
             logger.info(f"   - Distancia total: {travel_stats['total_distance_meters']} m")
+            logger.info(f"   - Validación: {'✅ VÁLIDA' if is_valid else '❌ INVÁLIDA'}")
 
-        return {
-            'success': True,
+        response = {
+            'success': is_valid,  # CAMBIO: basado en validación, no siempre True
             'request_id': payload.metadata.request_id,
             'itinerary_id': payload.itinerary.id,
             'optimized_activities': optimized_activities,
@@ -628,6 +660,22 @@ class ActivityOptimizerService:
             'optimization_info': optimization_info,
             'metadata': metadata
         }
+
+        # Si la validación falló, incluir detalles del error
+        if not is_valid:
+            violations = validation.get('violations', [])
+            response['error'] = {
+                'code': 'VALIDATION_FAILED',
+                'message': 'La solución generada no cumple con todas las restricciones',
+                'details': '; '.join(violations) if violations else 'Violaciones de restricciones detectadas',
+                'suggestions': [
+                    'Revisar las duraciones de las actividades',
+                    'Verificar que la ventana de tiempo sea suficiente',
+                    'Considerar reducir el número de actividades'
+                ]
+            }
+
+        return response
 
     def _create_error_response(
         self,

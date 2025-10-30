@@ -300,83 +300,139 @@ class RoutingSolverEngine:
             # AUMENTAR max_slack para dar MUCHA más flexibilidad
             # Esto es crítico para nodos obligatorios sin horarios específicos
             max_slack = 180 * 60  # 3 HORAS de holgura (antes era 90 min)
-            max_horizon = 14 * 60 * 60  # 14 horas máximo
+
+            # Calcular duración del itinerario
+            itinerary_start_seconds = self._time_to_seconds(self.preferences.get('start_time', '00:00'))
+            itinerary_end_seconds = self._time_to_seconds(self.preferences.get('end_time', '23:59'))
+            day_duration = itinerary_end_seconds - itinerary_start_seconds
+            if day_duration <= 0:
+                day_duration = 24 * 60 * 60 + itinerary_end_seconds - itinerary_start_seconds
+
+            # Horizonte basado en la duración del día
+            max_horizon = day_duration + (30 * 60)  # Duración + 30 min margen
+
+            # IMPORTANTE: SIEMPRE usar fix_start_to_zero = True
+            # Los time windows serán RELATIVOS al inicio (0 = start_time del itinerario)
             self.routing.AddDimension(
                 time_callback_index,
                 max_slack,
                 max_horizon,
-                True,  # start cumul to zero
+                True,  # SIEMPRE True - depot empieza en cumul 0 (= start_time)
                 'Time'
             )
 
             time_dimension = self.routing.GetDimensionOrDie('Time')
 
-            # Obtener ventana de tiempo del itinerario
-            itinerary_start = self._time_to_seconds(self.preferences.get('start_time', '00:00'))
-            itinerary_end = self._time_to_seconds(self.preferences.get('end_time', '23:59'))
+            # Time windows RELATIVOS: 0 = start_time del itinerario
+            # Ejemplo: Si start_time=08:00, entonces:
+            #   - 0 segundos = 08:00
+            #   - 3600 segundos = 09:00
+            #   - day_duration segundos = end_time
 
             # Agregar time windows
             for location_idx, location in enumerate(self.locations):
                 index = self.manager.NodeToIndex(location_idx)
 
-                # Para el depot, usar la ventana del itinerario
+                # Para el depot, ventana completa [0, day_duration]
                 if location_idx == 0:
-                    time_dimension.CumulVar(index).SetRange(itinerary_start, itinerary_end)
+                    time_dimension.CumulVar(index).SetRange(0, day_duration)
                     if self.debug:
-                        print(f"[DEBUG] Depot (nodo 0): ventana de tiempo del itinerario "
-                              f"[{itinerary_start//3600}:{(itinerary_start%3600)//60:02d}, "
-                              f"{itinerary_end//3600}:{(itinerary_end%3600)//60:02d}]")
+                        print(f"[DEBUG] Depot (nodo 0): ventana RELATIVA [0s, {day_duration}s] "
+                              f"(equivale a [{itinerary_start_seconds//3600}:{(itinerary_start_seconds%3600)//60:02d} - "
+                              f"{itinerary_end_seconds//3600}:{(itinerary_end_seconds%3600)//60:02d}])")
                     continue
 
                 # Para actividades, verificar si tienen horarios específicos
                 hours = location.get('hours')
                 has_specific_hours = False
-                opening_time = itinerary_start
-                closing_time = itinerary_end
+                opening_time_relative = 0  # Relativo al start_time
+                closing_time_relative = day_duration  # Relativo al start_time
 
                 if hours and isinstance(hours, dict):
-                    # Verificar si tiene horarios específicos
+                    # Opción 1: Tiene opening_time Y closing_time directamente
                     if 'opening_time' in hours and 'closing_time' in hours:
                         has_specific_hours = True
-                        opening_time = self._time_to_seconds(hours['opening_time'])
-                        closing_time = self._time_to_seconds(hours['closing_time'])
-                    elif 'display' in hours and hours['display']:
-                        # Intentar parsear el display
-                        has_specific_hours = True
-                        # Por ahora, usar ventana completa si no podemos parsear
-                        opening_time = itinerary_start
-                        closing_time = itinerary_end
+                        # Convertir a absoluto y luego a relativo
+                        opening_abs = self._time_to_seconds(hours['opening_time'])
+                        closing_abs = self._time_to_seconds(hours['closing_time'])
+
+                        # Convertir a relativo (0 = start_time del itinerario)
+                        opening_time_relative = opening_abs - itinerary_start_seconds
+                        closing_time_relative = closing_abs - itinerary_start_seconds
+
+                        # Validar que estén dentro del rango válido
+                        opening_time_relative = max(0, opening_time_relative)
+                        closing_time_relative = min(day_duration, closing_time_relative)
+
+                    # Opción 2: Tiene formato 'regular' de Foursquare
+                    elif 'regular' in hours and isinstance(hours['regular'], list) and len(hours['regular']) > 0:
+                        # Usar el primer horario del array regular
+                        # Format: [{'close': '2130', 'day': 1, 'open': '0700'}]
+                        first_schedule = hours['regular'][0]
+                        if 'open' in first_schedule and 'close' in first_schedule:
+                            has_specific_hours = True
+                            # Parsear formato HHMM (ej: '0700' = 07:00, '2130' = 21:30)
+                            open_time_str = first_schedule['open']
+                            close_time_str = first_schedule['close']
+
+                            # Convertir HHMM a HH:MM
+                            open_hh = open_time_str[:2]
+                            open_mm = open_time_str[2:] if len(open_time_str) > 2 else '00'
+                            close_hh = close_time_str[:2]
+                            close_mm = close_time_str[2:] if len(close_time_str) > 2 else '00'
+
+                            opening_abs = self._time_to_seconds(f"{open_hh}:{open_mm}")
+                            closing_abs = self._time_to_seconds(f"{close_hh}:{close_mm}")
+
+                            # Convertir a relativo
+                            opening_time_relative = opening_abs - itinerary_start_seconds
+                            closing_time_relative = closing_abs - itinerary_start_seconds
+
+                            # Validar que estén dentro del rango válido
+                            opening_time_relative = max(0, opening_time_relative)
+                            closing_time_relative = min(day_duration, closing_time_relative)
+
+                            if self.debug:
+                                print(f"[DEBUG] Nodo {location_idx}: Parseado 'regular' format: "
+                                      f"{open_hh}:{open_mm} - {close_hh}:{close_mm}")
 
                 # Si NO tiene horarios específicos, usar TODA la ventana del itinerario
                 # Esto es CRÍTICO para nodos obligatorios
                 if not has_specific_hours:
-                    opening_time = itinerary_start
-                    closing_time = itinerary_end
+                    opening_time_relative = 0
+                    closing_time_relative = day_duration
                     if self.debug:
                         print(f"[DEBUG] Nodo {location_idx} ({location.get('name', 'Unknown')}): "
-                              f"SIN horarios específicos, usando ventana completa del itinerario "
-                              f"[{itinerary_start//3600}:{(itinerary_start%3600)//60:02d} - "
-                              f"{itinerary_end//3600}:{(itinerary_end%3600)//60:02d}]")
+                              f"SIN horarios específicos, usando ventana completa RELATIVA [0s, {day_duration}s]")
 
-                # Caso especial: Si closing_time <= opening_time
-                if closing_time < opening_time:
-                    closing_time = 24 * 60 * 60 - 1  # 23:59:59
+                # Caso especial: Si closing_time_relative <= opening_time_relative (cruza medianoche)
+                if closing_time_relative <= opening_time_relative:
+                    closing_time_relative = day_duration  # Usar fin del itinerario
                     if self.debug:
                         print(f"[DEBUG] Lugar {location.get('name', location_idx)} cruza medianoche, "
-                              f"ajustando closing_time a fin del día (23:59:59)")
+                              f"ajustando closing_time_relative a fin del itinerario ({day_duration}s)")
 
-                time_dimension.CumulVar(index).SetRange(opening_time, closing_time)
+                # Aplicar time windows RELATIVOS
+                time_dimension.CumulVar(index).SetRange(opening_time_relative, closing_time_relative)
 
                 hours_type = "ESPECÍFICOS" if has_specific_hours else "FLEXIBLES (todo el día)"
-                print(f"[DEBUG] Time window para nodo {location_idx} ({location.get('name', 'Unknown')}): "
-                      f"[{opening_time//3600}:{(opening_time%3600)//60:02d}, "
-                      f"{closing_time//3600}:{(closing_time%3600)//60:02d}] ({hours_type})")
+                if self.debug:
+                    # Convertir tiempos relativos a absolutos para mostrar en debug
+                    abs_opening = itinerary_start_seconds + opening_time_relative
+                    abs_closing = itinerary_start_seconds + closing_time_relative
+                    print(f"[DEBUG] Time window para nodo {location_idx} ({location.get('name', 'Unknown')}): "
+                          f"RELATIVO [{opening_time_relative}s, {closing_time_relative}s] "
+                          f"= ABSOLUTO [{abs_opening//3600:02d}:{(abs_opening%3600)//60:02d}, "
+                          f"{abs_closing//3600:02d}:{(abs_closing%3600)//60:02d}] ({hours_type})")
 
                 # LOG CRÍTICO: Mostrar si el nodo tiene horarios en hours
-                if hours:
-                    print(f"[DEBUG]    Datos de hours: {hours}")
-                else:
-                    print(f"[DEBUG]    Sin datos de hours (None)")
+                if self.debug and hours:
+                    if 'regular' in hours:
+                        print(f"[DEBUG]    Datos de hours (formato Foursquare): display='{hours.get('display', 'N/A')}', regular={len(hours.get('regular', []))} entradas")
+                    elif 'opening_time' in hours and 'closing_time' in hours:
+                        print(f"[DEBUG]    Datos de hours: opening_time={hours['opening_time']}, closing_time={hours['closing_time']}")
+                    else:
+                        print(f"[DEBUG]    Datos de hours presentes pero sin formato reconocido: {list(hours.keys())}")
 
         except Exception as e:
             if self.debug:
