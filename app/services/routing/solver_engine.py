@@ -125,11 +125,13 @@ class RoutingSolverEngine:
                     if self.debug:
                         print(f"[DEBUG] Status no exitoso: {status}")
 
-            # Fallback solo si el modelo correcto falla
+            # IMPORTANTE: NO usar fallback que modifica el modelo ya configurado
+            # OR-Tools no permite modificar modelos ya configurados sin crear uno nuevo
+            # Esto causaba SIGSEGV al intentar agregar más constraints
             if self.debug:
-                print("[DEBUG] Intentando fallback simplificado...")
+                print("[DEBUG] No se encontró solución. Se requiere crear un nuevo modelo para fallback.")
 
-            return self._solve_transit_only()
+            return None
 
         except Exception as e:
             if self.debug:
@@ -153,11 +155,26 @@ class RoutingSolverEngine:
 
             # 4. Resolver
             search_params = self._configure_search_parameters()
-            return self.routing.SolveWithParameters(search_params)
+
+            if self.debug:
+                print("[DEBUG] Iniciando solve con OR-Tools...")
+
+            solution = self.routing.SolveWithParameters(search_params)
+
+            if self.debug:
+                if solution is None:
+                    print("[DEBUG] Solver retornó None - No se pudo encontrar ni siquiera una primera solución")
+                    print(f"[DEBUG] Status del routing: {self.routing.status()}")
+                else:
+                    print(f"[DEBUG] Solver completado - Status: {self.routing.status()}")
+
+            return solution
 
         except Exception as e:
             if self.debug:
                 print(f"[DEBUG] Error en implementación corregida: {e}")
+                import traceback
+                traceback.print_exc()
             return None
 
     def _add_visits_dimension(self):
@@ -190,11 +207,7 @@ class RoutingSolverEngine:
             min_visits = self.preferences.get('min_visits', 1)
             max_visits = self.preferences.get('max_visits', 6)
 
-            visit_dimension.SetCumulVarRange(
-                end_index,
-                min_visits,
-                max_visits
-            )
+            visit_dimension.CumulVar(end_index).SetRange(min_visits, max_visits)
 
             if self.debug:
                 print(f"[DEBUG] Dimensión de visitas configurada: min={min_visits}, max={max_visits}")
@@ -447,17 +460,23 @@ class RoutingSolverEngine:
         except:
             return 0
 
-    def _configure_search_parameters(self):
+    def _configure_search_parameters(self, strategy_override=None):
         """
         Configurar parámetros de búsqueda optimizados dinámicamente
+
+        Args:
+            strategy_override: Estrategia específica a usar (para fallbacks)
         """
         search_parameters = pywrapcp.DefaultRoutingSearchParameters()
 
         # Estrategia de primera solución dinámica según tamaño del problema
-        if self.num_locations > 15:
-            # Para problemas grandes, usar estrategia paralela más rápida
+        if strategy_override is not None:
+            search_parameters.first_solution_strategy = strategy_override
+        elif self.num_locations > 15:
+            # Para problemas grandes, PATH_CHEAPEST_ARC es más robusto que PARALLEL
+            # PARALLEL puede fallar con constraints complejas
             search_parameters.first_solution_strategy = (
-              routing_enums_pb2.FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION)
+                routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC)
         else:
             # Para problemas pequeños/medianos, PATH_CHEAPEST_ARC es buena opción
             search_parameters.first_solution_strategy = (
@@ -465,9 +484,8 @@ class RoutingSolverEngine:
 
         # Metaheurística dinámica según tamaño del problema
         if self.num_locations > 15:
-            # Para problemas grandes, TABU_SEARCH puede escapar mejor de óptimos locales
+            # Para problemas grandes, GUIDED_LOCAL_SEARCH es más robusto
             search_parameters.local_search_metaheuristic = (
-                # routing_enums_pb2.LocalSearchMetaheuristic.TABU_SEARCH)
             routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH)
         else:
             # Para problemas pequeños/medianos, GUIDED_LOCAL_SEARCH es muy efectivo
@@ -480,11 +498,17 @@ class RoutingSolverEngine:
         # Límite de tiempo razonable
         search_parameters.time_limit.FromSeconds(self.time_limit_seconds)
 
+        # Habilitar mejoras de OR-Tools
+        search_parameters.use_full_propagation = True  # Mejor propagación de constraints
+
         if self.debug:
+            strategy_name = strategy_override if strategy_override else "PATH_CHEAPEST_ARC"
             print(f"[DEBUG] Search parameters configurados:")
             print(f"  - Locations: {self.num_locations}")
+            print(f"  - First solution strategy: {strategy_name}")
             print(f"  - Time limit: {self.time_limit_seconds}s")
             print(f"  - Solution limit: 100")
+            print(f"  - Full propagation: True")
 
         return search_parameters
 
@@ -544,22 +568,29 @@ class RoutingSolverEngine:
             # Cuando use_disjunctions=False, todos los nodos son obligatorios automáticamente
             if self.use_disjunctions:
                 try:
-                    min_visits = self.preferences.get('min_visits', 1)
-                    max_visits = self.preferences.get('max_visits', self.num_locations)
-
+                    # Verificar si la dimensión ya existe antes de agregarla
                     dimension_name = 'Visits'
-                    self.routing.AddConstantDimension(
-                        1,  # increment by 1 for each location visited
-                        self.num_locations,  # maximum value
-                        True,  # start cumul to zero
-                        dimension_name)
+                    try:
+                        visit_dimension = self.routing.GetDimensionOrDie(dimension_name)
+                        if self.debug:
+                            print(f"[DEBUG] Dimensión de visitas ya existe, reutilizando")
+                    except:
+                        # La dimensión no existe, agregarla
+                        min_visits = self.preferences.get('min_visits', 1)
+                        max_visits = self.preferences.get('max_visits', self.num_locations)
 
-                    visit_dimension = self.routing.GetDimensionOrDie(dimension_name)
-                    end_index = self.routing.End(0)
-                    visit_dimension.SetCumulVarRange(end_index, min_visits, max_visits)
+                        self.routing.AddConstantDimension(
+                            1,  # increment by 1 for each location visited
+                            self.num_locations,  # maximum value
+                            True,  # start cumul to zero
+                            dimension_name)
 
-                    if self.debug:
-                        print(f"[DEBUG] Dimensión de visitas agregada en fallback: min={min_visits}, max={max_visits}")
+                        visit_dimension = self.routing.GetDimensionOrDie(dimension_name)
+                        end_index = self.routing.End(0)
+                        visit_dimension.SetCumulVarRange(end_index, min_visits, max_visits)
+
+                        if self.debug:
+                            print(f"[DEBUG] Dimensión de visitas agregada en fallback: min={min_visits}, max={max_visits}")
                 except Exception as e:
                     if self.debug:
                         print(f"[DEBUG] No se pudo agregar dimensión de visitas en fallback: {e}")

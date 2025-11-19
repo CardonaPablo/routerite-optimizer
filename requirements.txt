@@ -29,3 +29,7 @@ pytz==2023.3
 
 # Otras dependencias
 dataclasses==0.8; python_version < '3.7'  # Solo para Python < 3.7, integrado en 3.7+
+
+# Web server para Cloud Run buildpacks / despliegues desde fuente
+# Incluir gunicorn en requirements permite que el buildpack detecte un servidor y
+gunicorn==20.1.0

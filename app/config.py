@@ -97,10 +97,10 @@ class TestingConfig(Config):
 
 class ProductionConfig(Config):
     """Configuración para producción"""
-    DEBUG = False
+    DEBUG = True
     TESTING = False
     ENV = 'production'
-    LOG_LEVEL = 'WARNING'
+    LOG_LEVEL = 'DEBUG'
     # Valores más restrictivos en producción
     RATE_LIMIT_PER_MINUTE = 30
     SOLVER_TIME_LIMIT = 25

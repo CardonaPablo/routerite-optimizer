@@ -1,7 +1,7 @@
 import os
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 
@@ -78,13 +78,49 @@ def create_app(config_name=None):
             'message': 'Use /api/v1/health for detailed health check'
         })
 
+    # New quick liveness/readiness endpoint for container orchestrators
+    @app.route('/healthz')
+    def healthz():
+        """
+        Simple health endpoint compatible with many orchestrators.
+        Returns 200 if the app process is alive. It is intentionally lightweight
+        (does not perform heavy dependency checks).
+        """
+        return jsonify({
+            'status': 'healthy',
+            'service': 'RouteRite Optimization Service',
+            'version': app.config.get('VERSION', '1.0.0'),
+            'timestamp': datetime.now(timezone.utc).isoformat()
+        }), 200
+
     # 10. Logging de startup
-    # Solo mostrar logs en el proceso worker cuando hay reloader activo
-    # o siempre si no hay reloader
-    if not app.debug or os.environ.get('WERKZEUG_RUN_MAIN') == 'true':
-        app.logger.info('🚀 RouteRite Optimization Service started')
-        app.logger.info(f'Environment: {config_name}')
-        app.logger.info(f'Debug mode: {app.debug}')
+    app.logger.info('🚀 RouteRite Optimization Service started')
+    app.logger.info(f'Environment: {config_name}')
+    app.logger.info(f'Debug mode: {app.debug}')
+
+    # Log de variables de entorno críticas (sin exponer valores sensibles completos)
+    app.logger.info('=== Environment Variables Status ===')
+
+    mapbox_token = app.config.get('MAPBOX_ACCESS_TOKEN', '')
+    if mapbox_token:
+        app.logger.info(f'MAPBOX_ACCESS_TOKEN: Loaded (starts with: {mapbox_token[:10]}...)')
+    else:
+        app.logger.warning('MAPBOX_ACCESS_TOKEN: NOT SET')
+
+    mapbox_key = app.config.get('MAPBOX_API_KEY', '')
+    if mapbox_key:
+        app.logger.info(f'MAPBOX_API_KEY: Loaded (starts with: {mapbox_key[:10]}...)')
+    else:
+        app.logger.warning('MAPBOX_API_KEY: NOT SET')
+
+    app.logger.info(f'MAPBOX_BASE_URL: {app.config.get("MAPBOX_BASE_URL", "NOT SET")}')
+    app.logger.info(f'MAPBOX_TIMEOUT: {app.config.get("MAPBOX_TIMEOUT", "NOT SET")}')
+    app.logger.info(f'LOG_LEVEL: {app.config.get("LOG_LEVEL", "NOT SET")}')
+    app.logger.info(f'SOLVER_TIMEOUT_SECONDS: {app.config.get("SOLVER_TIMEOUT_SECONDS", "NOT SET")}')
+    app.logger.info(f'MAX_CANDIDATES: {app.config.get("MAX_CANDIDATES", "NOT SET")}')
+    app.logger.info(f'PORT: {app.config.get("PORT", "NOT SET")}')
+    app.logger.info(f'HOST: {app.config.get("HOST", "NOT SET")}')
+    app.logger.info('===================================')
 
     return app
 
@@ -109,6 +145,13 @@ def configure_logging(app):
     app.logger.setLevel(log_level)
     app.logger.handlers.clear()
     app.logger.addHandler(console_handler)
+
+    # Configurar logger raíz para que todos los módulos de app.* usen esta config
+    root_logger = logging.getLogger('app')
+    root_logger.setLevel(log_level)
+    root_logger.handlers.clear()
+    root_logger.addHandler(console_handler)
+    root_logger.propagate = False
 
     # Configurar logger de werkzeug (menos verbose)
     logging.getLogger('werkzeug').setLevel(logging.WARNING)
